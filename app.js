@@ -36,7 +36,7 @@ function escala(min, max, n = 7) {
 }
 
 function marcasX(meses, w) {
-  const enero = meses.map((m, i) => [m, i]).filter(([m]) => m.endsWith('-01'));
+  const enero = meses.map((m, i) => [m, i]).filter(([m, i]) => i && m.slice(0, 4) !== meses[i - 1].slice(0, 4));
   if (meses.length <= 30) {
     const cada = Math.ceil(meses.length / (w / 78));
     return meses.map((m, i) => [i, mesC(m)]).filter(([i]) => (meses.length - 1 - i) % cada === 0);
@@ -50,7 +50,7 @@ function tablaDatos(meses, series, fmt) {
   d.innerHTML = '<summary>Ver datos en tabla</summary>';
   d.addEventListener('toggle', () => {
     if (!d.open || d.children[1]) return;
-    const filas = meses.map((m, i) => `<tr><td>${mesC(m)}</td>${series.map(s => `<td>${s.v[i] == null ? '' : fmt(s.v[i])}</td>`).join('')}</tr>`).reverse();
+    const filas = meses.map((m, i) => series.every(s => s.v[i] == null) ? '' : `<tr><td>${mesC(m)}</td>${series.map(s => `<td>${s.v[i] == null ? '' : fmt(s.v[i])}</td>`).join('')}</tr>`).reverse();
     d.insertAdjacentHTML('beforeend', `<div class="tabla" tabindex="0" role="region" aria-label="Tabla de datos"><table><thead><tr><th>Mes</th>${series.map(s => `<th>${s.n}</th>`).join('')}</tr></thead><tbody>${filas.join('')}</tbody></table></div>`);
   });
   return d;
@@ -147,8 +147,12 @@ function dibuja(lienzo, cfg) {
   const svg = lienzo.querySelector('svg'), cur = lienzo.querySelector('.cursor'), tip = lienzo.querySelector('.tip');
   let act = n - 1;
   const oculta = () => { tip.hidden = true; cur.innerHTML = ''; };
+  const hay = i => series.some(s => s.v[i] != null);
   const muestra = i => {
-    act = Math.max(0, Math.min(n - 1, i));
+    const paso = i < act ? -1 : 1;
+    i = Math.max(0, Math.min(n - 1, i));
+    while (!hay(i) && i + paso >= 0 && i + paso < n) i += paso;  // salta periodos sin dato
+    act = i;
     const x = X(act);
     cur.innerHTML = `<line x1="${x}" x2="${x}" y1="${M.t}" y2="${alto - M.b}" stroke="var(--ink2)"/>` + (tipo === 'linea'
       ? series.map((s, k) => pares[k][act] ? `<circle cx="${x}" cy="${Y(pares[k][act][1])}" r="4.5" fill="var(${s.c})" stroke="var(--bg)" stroke-width="2"/>` : '').join('') : '');
@@ -350,8 +354,88 @@ function inicia(D) {
   });
 }
 
-fetch('output/telefonia.json', { cache: 'no-cache' })
-  .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+// ---------- Internet ----------
+
+const CLASES = [[0, 25e3, 'Menos de 25 mil', 18], [25e3, 75e3, '25 a 75 mil', 36], [75e3, 150e3, '75 a 150 mil', 56], [150e3, 5e5, '150 a 500 mil', 78], [5e5, Infinity, 'Más de 500 mil', 100]];
+const tono = p => `color-mix(in oklab, var(--OTECEL) ${p}%, var(--bg))`;
+// ARCOTEL escribe los cantones sin tildes
+const ACENTOS = Object.fromEntries(('Enríquez Girón Nabón Oña Pucará Echeandía Bolívar Montúfar Tulcán Biblián Déleg Alausí Cumandá Maná Pujilí Saquisilí Marcabelí Quinindé Cristóbal '
+  + 'Durán Samborondón Lucía Simón Urcuquí Espíndola Gonzanamá Macará Jaramijó Junín Paján López Limón Sucúa Mejía Sucumbíos Píllaro Cóndor Tsáchilas Ríos Manabí Galápagos')
+  .split(' ').map(w => [w.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace('Ona', 'Oña'), w]));
+const titulo = s => s.toLowerCase().replace(/(^|[\s(.])(\p{L})/gu, (_, a, b) => a + b.toUpperCase()).replace(/ (De|Del|La|Las|Los|El|En|Y)(?= )/g, x => x.toLowerCase()).replace(/\p{L}+/gu, w => ACENTOS[w] || w);
+const esc = s => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const nomProv = p => titulo(p[1]);
+
+const barrasH = (filas, total) => {
+  const max = Math.max(...filas.map(f => f[1]));
+  return filas.map(([n, v]) => `<span>${esc(n)}</span><div class="${n.startsWith('Otros') ? 'otros' : ''}"><div style="width:calc((100% - 125px) * ${v / max})"></div>${n0(v)} (${pct(v / total * 100)})</div>`).join('');
+};
+
+function internet(I, mapa) {
+  const T = I.trimestres, n = T.length - 1, cuando = mesL(T[n]);
+  const p100 = s => cociente(s, I.poblacion);
+  const v = (I.fijo[n] / I.fijo[n - 4] - 1) * 100;
+  $('int-lead').textContent = `En ${cuando} había ${n1(I.movil[n] / 1e6)} millones de cuentas de internet móvil y ${n1(I.fijo[n] / 1e6)} millones de internet fijo, `
+    + `${n1(I.fijo[n] / I.poblacion[n] * 100)} cuentas fijas por cada 100 habitantes. El internet fijo ${v < 0 ? 'bajó' : 'creció'} ${pct(Math.abs(v))} en un año.`;
+
+  const mm = s => s.map(x => x == null ? null : x / 1e6);
+  grafico($('g-int'), {
+    meses: T, alto: 280, titulo: 'Cuentas de internet fijo y móvil', fmt: nf(2), fmtEje: n0, leyenda: true,
+    series: [{ n: 'Móvil', c: '--PREPAGO', v: mm(I.movil) }, { n: 'Fijo', c: '--OTECEL', v: mm(I.fijo) }], etiquetas: s => n1(s.v.at(-1)),
+  });
+  grafico($('g-fijo'), {
+    meses: T, alto: 280, titulo: 'Internet fijo por cada 100 habitantes', fmt: n1, fmtEje: n0, leyenda: true,
+    series: [{ n: 'Fijo', c: '--OTECEL', v: p100(I.fijo) }, { n: 'Banda ancha', c: '--CNT', v: p100(I.banda_ancha) }], etiquetas: s => n1(s.v.at(-1)),
+  });
+
+  const total = I.fijo[n], dato = Object.fromEntries(I.provincias.map(p => [p[0], p]));
+  const caja = $('mapa'), sel = $('f-prov');
+  $('mapa-titulo').textContent = `Cuentas de internet fijo por provincia, ${cuando}`;
+  caja.innerHTML = `<svg viewBox="${mapa.viewBox}" role="img" aria-label="Mapa de cuentas de internet fijo por provincia. Los mismos datos están en la tabla.">`
+    + Object.entries(mapa.provincias).map(([k, d]) => `<path d="${d}" data-k="${k}" style="fill:${tono(CLASES.find(c => dato[k][2] < c[1])[3])}"/>`).join('')
+    + `</svg><ul class="leyenda">${CLASES.map(c => `<li style="--c:${tono(c[3])}">${c[2]}</li>`).join('')}</ul><div class="tip" hidden></div>`;
+  const orden = I.provincias.slice().sort((a, b) => b[2] - a[2]);
+  const tabla = document.createElement('details');
+  tabla.innerHTML = `<summary>Ver datos en tabla</summary><div class="tabla" tabindex="0" role="region" aria-label="Tabla por provincia"><table><thead><tr><th>Provincia</th><th>Cuentas</th><th>% del país</th></tr></thead><tbody>${orden.map(p => `<tr><td>${esc(nomProv(p))}</td><td>${n0(p[2])}</td><td>${pct(p[2] / total * 100)}</td></tr>`).join('')}</tbody></table></div>`;
+  caja.append(tabla);
+
+  sel.innerHTML = '<option value="">Todo el país</option>' + I.provincias.map(p => `<option value="${esc(p[0])}">${esc(nomProv(p))}</option>`).join('');
+  const elige = k => {
+    sel.value = k;
+    caja.querySelectorAll('path').forEach(p => { p.classList.toggle('sel', p.dataset.k === k); if (p.dataset.k === k) p.parentNode.append(p); });
+    let c = I.cantones.filter(x => !k || x[0] === k || (k === 'ZONAS DE ESTUDIO' && x[0].startsWith('ZONAS'))).sort((a, b) => b[2] - a[2]);
+    const t = c.reduce((s, x) => s + x[2], 0), hay = c.length;
+    c = c.slice(0, 12).map(x => [titulo(x[1]), x[2]]);
+    $('cant-titulo').textContent = (k ? `${nomProv(dato[k])}: ` : '') + (hay > 12 ? `12 cantones con más cuentas, de ${hay}` : 'cuentas por cantón') + (k ? ' (% de la provincia)' : ' (% del país)');
+    $('g-cant').innerHTML = barrasH(c, t);
+  };
+  sel.addEventListener('change', () => elige(sel.value));
+  const tip = caja.querySelector('.tip'), svg = caja.querySelector('svg');
+  svg.addEventListener('click', e => { const k = e.target.dataset?.k; elige(k && k !== sel.value ? k : ''); });
+  svg.addEventListener('pointermove', e => {
+    const k = e.target.dataset?.k;
+    tip.hidden = !k;
+    if (!k) return;
+    tip.innerHTML = `<b>${esc(nomProv(dato[k]))}</b><span>${n0(dato[k][2])} cuentas</span><span>${pct(dato[k][2] / total * 100)} del país</span>`;
+    const r = caja.getBoundingClientRect(), x = e.clientX - r.left;
+    tip.style.left = Math.max(0, Math.min(r.width - tip.offsetWidth, x + 14)) + 'px';
+    tip.style.top = e.clientY - r.top + 16 + 'px';
+  });
+  svg.addEventListener('pointerleave', () => { tip.hidden = true; });
+  elige('');
+
+  $('prov-titulo').textContent = `Cuentas de internet fijo por proveedor, ${cuando}`;
+  $('prov-sub').textContent = `Los 10 mayores de ${n0(I.n_proveedores)} proveedores con cuentas reportadas. Entre paréntesis, la participación`;
+  $('g-prov').innerHTML = barrasH(I.proveedores, total);
+}
+
+const lee = url => fetch(url, { cache: 'no-cache' }).then(r => { if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`); return r.json(); });
+
+Promise.all([lee('output/internet.json'), lee('mapa_ecuador.json')]).then(x => internet(...x)).catch(e => {
+  console.error(e);
+  $('int-lead').textContent = 'No se pudieron cargar los datos de internet.';
+});
+lee('output/telefonia.json')
   .then(inicia)
   .catch(e => {
     console.error(e);

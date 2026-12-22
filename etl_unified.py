@@ -8,6 +8,7 @@ ETL: toma el juego de tres Excel más reciente de datos_descargados/ y genera en
   lineas_por_modalidad_long.csv   desde dic 2008, con sumas de control
   lineas_por_modalidad_fact.csv   igual, sin sumas de control
   lineas_por_tecnologia_long.csv  desde dic 2008, CDMA a 5G
+  internet.json, internet_*.csv   cuentas de internet fijo y móvil (ver etl_internet.py)
   densidad.csv                    líneas, población y densidad desde dic 2008
   validaciones*.csv   totales declarados vs. sumas
 """
@@ -22,8 +23,9 @@ from pathlib import Path
 import pandas as pd
 from openpyxl import load_workbook
 
+import etl_internet
 import excel_export
-from descargar_data import DOWNLOAD_DIR, MESES, juegos_completos
+from descargar_data import archivos_internet, DOWNLOAD_DIR, MESES, juegos_completos
 
 OUTPUT_DIR = Path(__file__).resolve().parent / "output"
 INICIO = date(2008, 12, 1)
@@ -190,7 +192,10 @@ def main() -> None:
         "notas": {"servicio": notas_s, "modalidad": notas_m, "tecnologia": notas_t},
     }
     (OUTPUT_DIR / "telefonia.json").write_text(json.dumps(datos, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    excel_export.exportar(datos, OUTPUT_DIR / "telefonia_ecuador.xlsx")
+    internet = archivos_internet({p.name: p for p in DOWNLOAD_DIR.glob("3*.xlsx")})
+    print(f"Procesando internet, corte {max(internet)[0]}-{max(internet)[1]:02d}")
+    datos_int = etl_internet.procesar(internet[max(internet)], datos, OUTPUT_DIR)
+    excel_export.exportar(datos, datos_int, OUTPUT_DIR / "telefonia_ecuador.xlsx")
     print("ETL terminado.")
 
 

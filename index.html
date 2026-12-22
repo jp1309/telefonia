@@ -3,9 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Telefonía móvil en Ecuador</title>
-<meta name="claude:search" content="Tablero de líneas activas de telefonía móvil en Ecuador con datos mensuales de ARCOTEL desde 2008: operadores, modalidad, tipo de servicio, tecnología (2G a 5G), densidad y concentración de mercado. Gráficos interactivos con filtros y tablas.">
-<meta name="description" content="Líneas activas de telefonía móvil en Ecuador por operador, modalidad, servicio y tecnología. Datos mensuales de ARCOTEL desde 2008.">
+<title>Telefonía móvil e internet en Ecuador</title>
+<meta name="claude:search" content="Tablero de telefonía móvil e internet en Ecuador con datos de ARCOTEL desde 2008, con mapa de internet fijo por provincia: operadores, modalidad, tipo de servicio, tecnología (2G a 5G), densidad y concentración de mercado. Gráficos interactivos con filtros y tablas.">
+<meta name="description" content="Líneas activas de telefonía móvil en Ecuador por operador, modalidad, servicio y tecnología, y cuentas de internet fijo por provincia y proveedor. Datos de ARCOTEL.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;600;800&display=swap">
@@ -14,14 +14,15 @@
 <body>
 <header class="banda">
   <div class="ancho">
-    <h1>Telefonía móvil en Ecuador</h1>
+    <h1>Telefonía móvil e internet en Ecuador</h1>
     <p id="lead" class="lead">Cargando datos…</p>
     <dl id="kpis" class="kpis"></dl>
+    <nav class="saltos" aria-label="Secciones"><a href="#movil">Telefonía móvil</a><a href="#internet">Internet fijo y móvil</a><a href="#notas-datos">Notas</a></nav>
   </div>
 </header>
 
 <main class="ancho">
-  <section>
+  <section id="movil">
     <h2 id="res-titulo">Resumen por operador</h2>
     <p class="sub">Líneas activas y composición de cada operador en el último mes</p>
     <div id="resumen" class="resumen" tabindex="0" role="region" aria-label="Resumen por operador"></div>
@@ -110,6 +111,40 @@
     </section>
   </div>
 
+  <div id="internet" class="parte">
+    <h2>Internet fijo y móvil</h2>
+    <p id="int-lead"></p>
+  </div>
+  <div class="dos">
+    <section>
+      <h2>Cuentas de internet</h2>
+      <p class="sub">Millones de cuentas. Dato anual hasta 2015 y trimestral desde 2016</p>
+      <div id="g-int" class="grafico"></div>
+    </section>
+    <section>
+      <h2>Internet fijo por cada 100 habitantes</h2>
+      <p class="sub">Banda ancha: bajada mínima efectiva de 1.024 kbps, desde diciembre de 2017</p>
+      <div id="g-fijo" class="grafico"></div>
+    </section>
+  </div>
+  <section>
+    <h2 id="mapa-titulo">Cuentas de internet fijo por provincia</h2>
+    <p class="sub">Número de cuentas, sin ajustar por población. Elija una provincia para ver sus cantones</p>
+    <div class="mapa">
+      <div class="lienzo" id="mapa"></div>
+      <div>
+        <label class="selprov">Provincia <select id="f-prov"></select></label>
+        <h3 id="cant-titulo"></h3>
+        <div id="g-cant" class="hbarras"></div>
+      </div>
+    </div>
+  </section>
+  <section>
+    <h2 id="prov-titulo">Cuentas de internet fijo por proveedor</h2>
+    <p class="sub" id="prov-sub"></p>
+    <div id="g-prov" class="hbarras"></div>
+  </section>
+
   <section id="descargas">
     <h2>Descargar los datos</h2>
     <ul class="descargas">
@@ -117,11 +152,14 @@
       <li><a href="output/lineas_por_modalidad_fact.csv" download>CSV por modalidad</a><span>Desde diciembre de 2008</span></li>
       <li><a href="output/lineas_por_servicio_long.csv" download>CSV por servicio</a><span>Desde diciembre de 2008</span></li>
       <li><a href="output/lineas_por_tecnologia_long.csv" download>CSV por tecnología</a><span>Seis tecnologías, desde 2008</span></li>
+      <li><a href="output/internet_trimestral.csv" download>CSV de internet</a><span>Fijo, móvil y banda ancha por trimestre</span></li>
+      <li><a href="output/internet_fijo_parroquias.csv" download>CSV por parroquia</a><span>Internet fijo, último trimestre</span></li>
+      <li><a href="output/internet_fijo_proveedores.csv" download>CSV por proveedor</a><span>Internet fijo, últimos tres meses</span></li>
       <li><a href="output/densidad.csv" download>CSV de densidad</a><span>Líneas, población y densidad</span></li>
     </ul>
   </section>
 
-  <section class="notas">
+  <section class="notas" id="notas-datos">
     <h2>Notas sobre los datos</h2>
     <ul>
       <li><b>CNT, junio de 2026.</b> CNT EP justificó y ratificó ante ARCOTEL la cifra presentada para ese mes (oficio CNTEP-GNARI-2026-0032-O, 11 de junio de 2026). El archivo de ARCOTEL no detalla la causa de la reducción.</li>
@@ -130,6 +168,10 @@
       <li><b>Desglose por servicio.</b> Los cuatro servicios se reportan desde julio de 2014; antes solo existían Telefonía e Internet, disponibles en el CSV. ARCOTEL incluye las terminales de uso público dentro de Telefonía.</li>
       <li><b>Tecnología.</b> CONECEL dejó de separar HSPA+ de UMTS en 2024, por eso aquí se muestran juntas. OTECEL reporta 3G y HSPA+ solo como UMTS. El CSV conserva las seis categorías.</li>
       <li><b>OTECEL, abril de 2021.</b> El reparto entre UMTS y LTE se aparta de los meses vecinos en el archivo original. ARCOTEL no lo explica y aquí se muestra sin corregir.</li>
+      <li><b>Internet fijo, diciembre de 2025.</b> La serie baja en ese trimestre y se recupera en marzo de 2026. ARCOTEL no explica esa baja; sí advierte que los proveedores que no reportan en un mes quedan fuera del total de ese mes.</li>
+      <li><b>Internet fijo, 2016.</b> ARCOTEL depuró la serie desde marzo de 2016, por lo que no es del todo comparable con los años anteriores.</li>
+      <li><b>Internet móvil.</b> Desde diciembre de 2014 se calcula con el archivo mensual de líneas (Internet más Telefonía e internet). La hoja histórica trimestral de ARCOTEL muestra 17,9 millones en septiembre de 2026, pero su propia hoja por prestador y el archivo mensual dan 14,5 millones.</li>
+      <li><b>Mapa.</b> Las zonas de estudio no se dibujan, pero sí cuentan en el total. Límites provinciales de Natural Earth.</li>
       <li><b>Diferencias entre archivos.</b> En enero de 2021 CNT tiene 41.891 líneas más en el archivo de tecnología que en el de servicio. En mayo de 2023 el total del archivo de servicio difiere en 245 líneas de los otros dos.</li>
     </ul>
     <details><summary>Ver todas las notas originales de ARCOTEL</summary><div id="notas"></div></details>
@@ -137,7 +179,7 @@
 </main>
 
 <footer class="ancho">
-  <p>Fuente: ARCOTEL, Servicio Móvil Avanzado, <a href="https://www.arcotel.gob.ec/lineas-activas/">líneas activas</a>. <span id="corte"></span></p>
+  <p>Fuente: ARCOTEL, Servicio Móvil Avanzado, <a href="https://www.arcotel.gob.ec/lineas-activas/">líneas activas</a> y <a href="https://www.arcotel.gob.ec/abonados-y-usuarios/">cuentas de internet</a>. <span id="corte"></span></p>
   <p><a href="https://github.com/jp1309/telefonia">Código y datos en GitHub</a></p>
 </footer>
 <script src="app.js"></script>

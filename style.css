@@ -51,6 +51,24 @@ h1 { font-size: clamp(32px, 5vw, 50px); font-weight: 800; line-height: 1.05; let
 section { margin-top: 56px; }
 h2 { font-size: 22px; font-weight: 800; line-height: 1.2; margin: 0 0 4px; }
 .sub { color: var(--ink2); margin: 0 0 16px; font-size: 15px; max-width: 90ch; }
+.saltos { display: flex; flex-wrap: wrap; gap: 4px 24px; margin-top: 18px; }
+.saltos a { color: #fff; font-weight: 600; padding-block: 10px; }
+.parte { margin-top: 72px; border-top: 3px solid var(--ink); padding-top: 18px; }
+.parte h2 { font-size: clamp(28px, 4vw, 38px); letter-spacing: -.02em; }
+.parte p { font-size: 18px; max-width: 72ch; margin: 8px 0 0; }
+.parte + .dos > section { margin-top: 32px; }
+.mapa { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 32px; align-items: start; }
+#mapa path { stroke: var(--bg); stroke-width: 2; cursor: pointer; }
+#mapa path.sel { stroke: var(--ink); stroke-width: 4; }
+#mapa .leyenda { margin-top: 10px; }
+.selprov { font-size: 13px; color: var(--ink2); display: grid; gap: 4px; max-width: 320px; }
+.mapa h3 { font-size: 16px; margin: 18px 0 8px; }
+.hbarras { display: grid; grid-template-columns: fit-content(46%) minmax(0, 1fr); gap: 7px 12px; font-size: 14px; align-items: center; }
+.hbarras > span { overflow-wrap: anywhere; line-height: 1.25; }
+.hbarras > div { display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.hbarras > div > div { flex: 0 1 auto; height: 16px; min-width: 2px; background: var(--OTECEL); border-radius: 0 4px 4px 0; }
+.hbarras > div.otros > div { background: var(--TTUP); }
+.hbarras > details { grid-column: 1 / -1; }
 .dos { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 40px; }
 
 .filtros { display: flex; flex-wrap: wrap; gap: 12px 16px; margin-bottom: 18px; }
@@ -110,6 +128,7 @@ footer p { margin: 0; }
   .kpis, .descargas { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 18px; }
   .paneles, .dos { grid-template-columns: minmax(0, 1fr); }
   .dos { gap: 0; }
+  .mapa { grid-template-columns: minmax(0, 1fr); }
   .filtros label { flex-basis: 140px; }
   section { margin-top: 44px; }
 }

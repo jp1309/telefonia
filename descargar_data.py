@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Descarga de ARCOTEL el juego más reciente de Excel: 1.1.1 servicio, 1.1.2 modalidad y 1.1.3 tecnología."""
+"""Descarga de ARCOTEL el juego más reciente de Excel: 1.1.1 servicio, 1.1.2 modalidad y 1.1.3 tecnología
+(mensuales), y 3.1.1 cuentas de internet (trimestral)."""
 from __future__ import annotations
 
 import io
@@ -13,6 +14,7 @@ import requests
 from bs4 import BeautifulSoup
 
 BASE_URL = "https://www.arcotel.gob.ec/lineas-activas/"
+INTERNET_URL = "https://www.arcotel.gob.ec/abonados-y-usuarios/"
 DOWNLOAD_DIR = Path(__file__).resolve().parent / "datos_descargados"
 TIPOS = {"1.1.1": "servicio", "1.1.2": "modalidad", "1.1.3": "tecnologia"}
 HEADERS = {
@@ -46,6 +48,11 @@ def juegos_completos(nombres: dict[str, str]) -> dict[tuple[int, int], dict[str,
     return {f: j for f, j in juegos.items() if len(j) == len(TIPOS)}
 
 
+def archivos_internet(nombres: dict[str, str]) -> dict[tuple[int, int], str]:
+    """Archivos 3.1.1 por fecha de corte (también aparecen como '3-1-1')."""
+    return {f: u for n, u in nombres.items() if n.replace("-", ".").startswith("3.1.1") and (f := fecha_desde_nombre(n))}
+
+
 def _get(url: str, intentos: int = 4) -> bytes:
     for i in range(intentos):
         try:
@@ -60,32 +67,50 @@ def _get(url: str, intentos: int = 4) -> bytes:
     raise RuntimeError("inalcanzable")
 
 
-def descargar_archivos_recientes() -> tuple[int, int]:
-    print(f"Consultando {BASE_URL}")
-    soup = BeautifulSoup(_get(BASE_URL), "html.parser")
+def _enlaces_excel(pagina: str) -> dict[str, str]:
+    print(f"Consultando {pagina}")
+    soup = BeautifulSoup(_get(pagina), "html.parser")
     enlaces = {}
     for a in soup.find_all("a", href=True):
-        url = urljoin(BASE_URL, a["href"])
+        url = urljoin(pagina, a["href"])
         nombre = Path(unquote(url)).name
         if nombre.lower().endswith(".xlsx"):
-            enlaces[nombre] = url
+            enlaces.setdefault(nombre, url)
+    return enlaces
 
-    juegos = juegos_completos(enlaces)
+
+def _guardar(url: str) -> Path:
+    contenido = _get(url)
+    # Un .xlsx es un zip: así se detectan descargas truncadas antes de guardar.
+    with zipfile.ZipFile(io.BytesIO(contenido)) as z:
+        if z.testzip() is not None:
+            raise RuntimeError(f"Archivo dañado: {url}")
+    DOWNLOAD_DIR.mkdir(exist_ok=True)
+    destino = DOWNLOAD_DIR / Path(unquote(url)).name
+    destino.write_bytes(contenido)
+    print(f"  OK {destino.name} ({len(contenido) / 1024:.0f} KB)")
+    return destino
+
+
+def descargar_archivos_recientes() -> tuple[int, int]:
+    juegos = juegos_completos(_enlaces_excel(BASE_URL))
     if not juegos:
         raise RuntimeError("ARCOTEL no muestra ningún mes con los tres archivos (1.1.1, 1.1.2 y 1.1.3).")
     fecha = max(juegos)
     print(f"Mes más reciente con los tres archivos: {fecha[0]}-{fecha[1]:02d}")
 
-    DOWNLOAD_DIR.mkdir(exist_ok=True)
     for url in juegos[fecha].values():
-        contenido = _get(url)
-        # Un .xlsx es un zip: así se detectan descargas truncadas antes de guardar.
-        with zipfile.ZipFile(io.BytesIO(contenido)) as z:
-            if z.testzip() is not None:
-                raise RuntimeError(f"Archivo dañado: {url}")
-        destino = DOWNLOAD_DIR / Path(unquote(url)).name
-        destino.write_bytes(contenido)
-        print(f"  OK {destino.name} ({len(contenido) / 1024:.0f} KB)")
+        _guardar(url)
+
+    internet = archivos_internet(_enlaces_excel(INTERNET_URL))
+    if not internet:
+        raise RuntimeError("ARCOTEL no muestra archivos 3.1.1 de cuentas de internet.")
+    corte = max(internet)
+    nuevo = _guardar(internet[corte])
+    # ARCOTEL reemplaza un trimestre con otro nombre (_v2, _F): se conserva solo la versión vigente
+    for viejo in DOWNLOAD_DIR.glob("3*.xlsx"):
+        if viejo != nuevo and fecha_desde_nombre(viejo.name) == corte:
+            viejo.unlink()
     return fecha
 
 

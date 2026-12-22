@@ -14,7 +14,7 @@ COLORES = {"CONECEL": "#D63A3A", "OTECEL": "#1380A1", "CNT": "#C98A00"}
 F0 = 4  # primera fila de datos (base 0) en Datos e Indicadores
 
 
-def exportar(d: dict, ruta: Path) -> None:
+def exportar(d: dict, net: dict, ruta: Path) -> None:
     fechas = [datetime.strptime(m, "%Y-%m") for m in d["meses"]]
     n = len(fechas)
     wb = xlsxwriter.Workbook(str(ruta))
@@ -95,6 +95,52 @@ def exportar(d: dict, ruta: Path) -> None:
               / sum(v[i] for o in OPS for v in d["operadores"][o]["tecnologia"].values()))
     ind.set_column(0, 11, 13)
     ind.freeze_panes(F0, 1)
+
+    # Internet ----------------------------------------------------------
+    hi, hp, hv = (wb.add_worksheet(x) for x in ("Internet", "Internet provincias", "Internet proveedores"))
+    for ws in (hi, hp, hv):
+        ws.hide_gridlines(2)
+    hi.write(0, 0, "Cuentas de internet fijo y móvil", tit)
+    hi.write(1, 0, "Fuente: ARCOTEL, archivos 3.1.1 y 1.1.1. Insumos en azul, el resto son fórmulas.", sub)
+    for j, h in enumerate(["Trimestre", "Fijo", "Móvil", "Banda ancha fijo", "Población", "Total", "Fijo por 100 hab.",
+                           "Móvil por 100 hab.", "Var. anual fijo", "% banda ancha"]):
+        hi.write(F0 - 1, j, h, enc if j else enc_i)
+    filas = [i for i, v in enumerate(net["fijo"]) if v is not None]
+    pos = {net["trimestres"][i]: F0 + k + 1 for k, i in enumerate(filas)}
+    for k, i in enumerate(filas):
+        r, x, t = F0 + k, F0 + k + 1, net["trimestres"][i]
+        fi, mo, ba, po = (net[c][i] for c in ("fijo", "movil", "banda_ancha", "poblacion"))
+        hi.write_datetime(r, 0, datetime.strptime(t, "%Y-%m"), mes)
+        for j, v in enumerate((fi, mo, ba, po), 1):
+            if v is not None:
+                hi.write(r, j, v, dato)
+        hi.write_formula(r, 5, f"=B{x}+C{x}", ent, fi + mo)
+        hi.write_formula(r, 6, f"=B{x}/E{x}*100", dec, fi / po * 100)
+        hi.write_formula(r, 7, f"=C{x}/E{x}*100", dec, mo / po * 100)
+        previo = f"{int(t[:4]) - 1}{t[4:]}"
+        if previo in pos:
+            hi.write_formula(r, 8, f"=B{x}/B{pos[previo]}-1", pct, fi / net["fijo"][net["trimestres"].index(previo)] - 1)
+        if ba is not None:
+            hi.write_formula(r, 9, f"=D{x}/B{x}", pct, ba / fi)
+    hi.set_column(0, 9, 13)
+    hi.freeze_panes(F0, 1)
+    for ws, titulo, etiqueta, datos in (
+            (hp, "Internet fijo por provincia", "Provincia", [(n, v) for _, n, v in net["provincias"]]),
+            (hv, "Internet fijo por proveedor", "Proveedor", net["proveedores"])):
+        ws.write(0, 0, f"{titulo}, {net['trimestres'][-1]}", tit)
+        ws.write(1, 0, "Fuente: ARCOTEL, archivo 3.1.1. Insumos en azul.", sub)
+        for j, h in enumerate((etiqueta, "Cuentas", "Participación")):
+            ws.write(F0 - 1, j, h, enc if j else enc_i)
+        m, suma = F0 + len(datos), sum(v for _, v in datos)
+        for k, (nombre, v) in enumerate(datos):
+            ws.write(F0 + k, 0, nombre, txt)
+            ws.write(F0 + k, 1, v, dato)
+            ws.write_formula(F0 + k, 2, f"=B{F0 + k + 1}/B${m + 1}", pct, v / suma)
+        ws.write(m, 0, "Total", f(bold=True, top=1))
+        ws.write_formula(m, 1, f"=SUM(B{F0 + 1}:B{m})", f(num_format="#,##0", bold=True, top=1), suma)
+        ws.write_formula(m, 2, f"=SUM(C{F0 + 1}:C{m})", f(num_format="0.0%", bold=True, top=1), 1)
+        ws.set_column(0, 0, 44)
+        ws.set_column(1, 2, 14)
 
     # Resumen -----------------------------------------------------------
     fin = F0 + n

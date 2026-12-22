@@ -1,6 +1,6 @@
-# Telefonía móvil en Ecuador
+# Telefonía móvil e internet en Ecuador
 
-Dashboard de líneas activas del Servicio Móvil Avanzado por operador (CONECEL, OTECEL, CNT), modalidad, tipo de servicio y tecnología (2G a 5G), con datos mensuales de ARCOTEL desde diciembre de 2008.
+Dashboard de líneas activas del Servicio Móvil Avanzado por operador (CONECEL, OTECEL, CNT), modalidad, tipo de servicio y tecnología (2G a 5G), con datos mensuales de ARCOTEL desde diciembre de 2008. Incluye cuentas de internet fijo y móvil (trimestrales), con mapa por provincia, cantones y proveedores.
 
 **[Ver el dashboard](https://jp1309.github.io/telefonia/)**
 
@@ -24,8 +24,10 @@ python -m http.server 8080                 # abrir http://localhost:8080
 
 | Archivo | Función |
 |---|---|
-| `descargar_data.py` | Descarga el juego más reciente de Excel (1.1.1, 1.1.2 y 1.1.3) y verifica que no estén dañados |
+| `descargar_data.py` | Descarga el juego más reciente de Excel (1.1.1, 1.1.2, 1.1.3 y 3.1.1) y verifica que no estén dañados |
 | `etl_unified.py` | Valida encabezados, fechas y sumas, y genera los archivos de `output/` |
+| `etl_internet.py` | Procesa el archivo trimestral 3.1.1 de cuentas de internet |
+| `mapa_ecuador.json` | Límites provinciales simplificados (Natural Earth, dominio público) |
 | `excel_export.py` | Crea `output/telefonia_ecuador.xlsx` con indicadores en fórmulas |
 | `index.html`, `style.css`, `app.js` | Interfaz estática, sin librerías de JavaScript |
 
