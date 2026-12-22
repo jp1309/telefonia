@@ -1,72 +1,38 @@
-# 📱 Dashboard de Telefonía Móvil - Ecuador
+# Telefonía móvil en Ecuador
 
-Este proyecto es un dashboard interactivo que visualiza la evolución de las líneas activas de telefonía móvil en Ecuador, clasificadas por empresa (CONECEL, OTECEL, CNT) y por modalidad (Prepago/Pospago) o servicio.
+Dashboard de líneas activas del Servicio Móvil Avanzado por operador (CONECEL, OTECEL, CNT), modalidad y tipo de servicio, con datos mensuales de ARCOTEL desde diciembre de 2008.
 
-**🔗 [Ver Dashboard en Vivo](https://jp1309.github.io/telefonia/)**
+**[Ver el dashboard](https://jp1309.github.io/telefonia/)**
 
-![Dashboard Preview](https://img.shields.io/badge/Status-Active-success) ![Auto-Update](https://img.shields.io/badge/Updates-Monthly-blue)
+## Qué incluye
 
-## ✨ Características
+- Explorador con filtros de desglose, operador, medida (líneas, participación, variación anual) y periodo.
+- Cambio mensual por operador, prepago y pospago, composición por servicio, densidad e índice de concentración (IHH).
+- Tabla de datos en cada gráfico, modo claro y oscuro automático, navegación con teclado.
+- Descarga en CSV y en Excel con fórmulas explícitas.
 
-*   **Visualización Interactiva:** Gráficos dinámicos de líneas y barras.
-*   **Filtros:** Exploración por compañía y tipo de servicio.
-*   **KPIs:** Indicadores de variación mensual y anual.
-*   **Datos Oficiales:** Fuente de datos automatizada desde la página de ARCOTEL.
-*   **Actualización Automática:** Sistema ETL integrado con GitHub Actions que actualiza los datos el día 20 de cada mes.
+## Uso local
 
-## 🚀 Cómo funciona
+```bash
+pip install -r requirements.txt
+python update_pipeline.py                  # descarga de ARCOTEL + ETL
+python update_pipeline.py --sin-descarga   # solo ETL, con los Excel ya descargados
+python -m http.server 8080                 # abrir http://localhost:8080
+```
 
-El sistema consta de tres partes principales:
+## Cómo funciona
 
-1.  **Descarga (`descargar_data.py`):** Un script que visita la web de ARCOTEL y descarga los últimos reportes Excel disponibles.
-2.  **Procesamiento (`etl_unified.py`):** Limpia, normaliza y transforma los archivos Excel en archivos CSV optimizados para la web.
-3.  **Visualización (`index.html` + `app.js`):** Una interfaz web estática que lee los CSV y muestra los datos usando Chart.js.
+| Archivo | Función |
+|---|---|
+| `descargar_data.py` | Descarga el par más reciente de Excel (1.1.1 y 1.1.2) y verifica que no estén dañados |
+| `etl_unified.py` | Valida encabezados, fechas y sumas, y genera los archivos de `output/` |
+| `excel_export.py` | Crea `output/telefonia_ecuador.xlsx` con indicadores en fórmulas |
+| `index.html`, `style.css`, `app.js` | Interfaz estática, sin librerías de JavaScript |
 
-## 🛠️ Instalación y Uso Local
+GitHub Actions ejecuta el proceso los días 20 y 27 de cada mes. Si ARCOTEL cambia el formato o la descarga falla, la ejecución termina en error en lugar de dejar el sitio desactualizado sin aviso.
 
-Si deseas correr este proyecto en tu propia máquina:
+## Archivos que ya no se usan
 
-1.  **Clonar el repositorio:**
-    ```bash
-    git clone https://github.com/jp1309/telefonia.git
-    cd telefonia
-    ```
+`etl_process.py`, `convert_to_js.py`, `data_static.js`, los dos Excel de octubre de 2025 en la raíz y `datos_descargados/1.1.3-Lineas-activas-por-tecnologia_Abr-2023.xlsx` (descarga truncada, no abre).
 
-2.  **Instalar dependencias (Python 3.9+):**
-    ```bash
-    pip install pandas openpyxl requests beautifulsoup4
-    ```
-
-3.  **Iniciar Servidor Local:**
-    Para ver el dashboard, necesitas un servidor web simple debido a las políticas de seguridad de los navegadores (CORS).
-    ```bash
-    python -m http.server 8080
-    ```
-    Abre tu navegador en: `http://localhost:8080`
-
-4.  **Actualizar Datos Manualmente:**
-    Para descargar y procesar los datos más recientes al instante:
-    ```bash
-    python update_pipeline.py
-    ```
-
-## 🤖 Automatización (GitHub Actions)
-
-Este repositorio incluye un flujo de trabajo (`.github/workflows/monthly_update.yml`) configurado para:
-*   Ejecutarse automáticamente el **día 20 de cada mes**.
-*   Descargar la nueva data de ARCOTEL.
-*   Procesarla y generar los nuevos CSV.
-*   Hacer *commit* y *push* de los cambios automáticamente.
-*   Esto actualiza la página web sin intervención humana.
-
-## 📂 Estructura del Proyecto
-
-*   `datos_descargados/`: Almacena los archivos Excel crudos.
-*   `output/`: Contiene los archivos CSV procesados listos para el dashboard.
-*   `descargar_data.py`: Script de web scraping.
-*   `etl_unified.py`: Lógica de transformación de datos.
-*   `app.js`: Lógica del frontend (gráficos y filtros).
-*   `style.css`: Estilos visuales (Modo oscuro, Glassmorphism).
-
----
-Desarrollado con 🧠 para el análisis de datos abiertos en Ecuador.
+Fuente: [ARCOTEL, líneas activas](https://www.arcotel.gob.ec/lineas-activas/).

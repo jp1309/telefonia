@@ -1,428 +1,306 @@
+'use strict';
+// Dashboard sin dependencias: lee output/telefonia.json y dibuja los gráficos en SVG.
 
-// State
-let rawData = [];
-let chartInstance = null;
-let currentChartType = 'line';
+const OPS = ['CONECEL', 'OTECEL', 'CNT'];
+const MODS = [['PREPAGO', 'Prepago'], ['POSPAGO', 'Pospago'], ['TTUP', 'TTUP']];
+const SERVS = [['TELEFONIA', 'Telefonía', '--TELEFONIA'], ['TELEFONIA E INTERNET', 'Telefonía e internet', '--TELINT'],
+  ['INTERNET', 'Internet', '--INTERNET'], ['DATOS', 'Datos', '--DATOS']];
+const MES_C = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+const MES_L = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 
-// Constants
-let currentDataUrl = 'output/lineas_por_servicio_long.csv';
-const EXCLUDED_CATEGORIES = ['TOTAL_EMPRESA', 'TOTAL_MERCADO', 'CHECK_SUM_SERVICIOS', 'CHECK_SUM_TOTALES_EMPRESA', 'CHECK_SUM_MODALIDADES'];
-const TOTAL_CATEGORIES = ['TOTAL_EMPRESA', 'TOTAL_MERCADO'];
+const $ = id => document.getElementById(id);
+const nf = d => {
+  const f = new Intl.NumberFormat('es-EC', { minimumFractionDigits: d, maximumFractionDigits: d, useGrouping: 'always' });
+  return v => f.format(Math.abs(v) < 0.5 / 10 ** d ? 0 : v).replace('-', '−');
+};
+const n0 = nf(0), n1 = nf(1);
+const pct = v => n1(v) + '%';
+const signo = (v, f) => (v > 0 ? '+' : '') + f(v);
+const mesC = m => MES_C[+m.slice(5) - 1] + ' ' + m.slice(0, 4);
+const mesL = m => MES_L[+m.slice(5) - 1] + ' de ' + m.slice(0, 4);
+const mill = v => v === 0 ? '0' : n1(v / 1e6) + ' M';
+const suma = (...ls) => ls[0].map((_, i) => ls.some(l => l[i] == null) ? null : ls.reduce((s, l) => s + l[i], 0));
+const cociente = (a, b, k = 100) => a.map((v, i) => v == null || !b[i] ? null : v / b[i] * k);
+const varAnual = s => s.map((v, i) => i < 12 || v == null || !s[i - 12] ? null : (v / s[i - 12] - 1) * 100);
 
-// DOM Elements
-const navBtns = document.querySelectorAll('.nav-btn');
-const companySelect = document.getElementById('companySelect');
-const categorySelect = document.getElementById('categorySelect');
-const summaryCards = document.getElementById('summaryCards');
-const ctx = document.getElementById('mainChart').getContext('2d');
-const toggleBtns = document.querySelectorAll('.toggle-btn');
+// ---------- Motor de gráficos ----------
 
-// Initialization
-document.addEventListener('DOMContentLoaded', () => {
-    init();
-});
-
-function init() {
-    loadData();
-    setupEventListeners();
+function escala(min, max, n = 7) {
+  const bruto = (max - min || 1) / n, p = 10 ** Math.floor(Math.log10(bruto));
+  const paso = [1, 2, 5, 10].find(k => k * p >= bruto) * p;
+  const ticks = [];
+  for (let k = Math.floor(min / paso + 1e-9); k <= Math.ceil(max / paso - 1e-9); k++) ticks.push(k * paso);
+  return ticks;
 }
 
-function setupEventListeners() {
-    navBtns.forEach(btn => {
-        btn.addEventListener('click', (e) => {
-            // Visual toggle
-            navBtns.forEach(b => b.classList.remove('active'));
-            e.target.classList.add('active');
-
-            // Data Reload
-            const newSource = e.target.dataset.source;
-            if (currentDataUrl !== newSource) {
-                currentDataUrl = newSource;
-                // Reset filters
-                companySelect.innerHTML = '<option value="ALL">Total</option>';
-                categorySelect.innerHTML = '<option value="ALL">Total</option>';
-                loadData();
-            }
-        });
-    });
-
-    companySelect.addEventListener('change', updateDashboard);
-    categorySelect.addEventListener('change', updateDashboard);
-
-    toggleBtns.forEach(btn => {
-        btn.addEventListener('click', (e) => {
-            toggleBtns.forEach(b => b.classList.remove('active'));
-            e.target.classList.add('active');
-            currentChartType = e.target.dataset.type;
-            updateDashboard();
-        });
-    });
+function marcasX(meses, w) {
+  const enero = meses.map((m, i) => [m, i]).filter(([m]) => m.endsWith('-01'));
+  if (meses.length <= 30) {
+    const cada = Math.ceil(meses.length / (w / 78));
+    return meses.map((m, i) => [i, mesC(m)]).filter(([i]) => (meses.length - 1 - i) % cada === 0);
+  }
+  const cada = Math.ceil(enero.length / (w / 48));
+  return enero.filter((_, k) => k % cada === 0).map(([m, i]) => [i, m.slice(0, 4)]);
 }
 
-function loadData() {
-    console.log("Fetching data from:", currentDataUrl);
-
-    Papa.parse(currentDataUrl, {
-        download: true,
-        header: true,
-        dynamicTyping: true,
-        skipEmptyLines: true,
-        complete: function (results) {
-            processRawData(results.data);
-        },
-        error: function (err) {
-            console.error("Error parsing CSV:", err);
-            // Mostrar error visual al usuario
-            const container = document.querySelector('.dashboard-grid');
-            if (container) {
-                container.innerHTML = `<div style="padding: 2rem; color: #ef4444;">
-                    <h2>Error cargando datos</h2>
-                    <p>No se pudo acceder a: ${currentDataUrl}</p>
-                    <p>Asegúrate de estar ejecutando el servidor local (python -m http.server)</p>
-                </div>`;
-            }
-        }
-    });
+function tablaDatos(meses, series, fmt) {
+  const d = document.createElement('details');
+  d.innerHTML = '<summary>Ver datos en tabla</summary>';
+  d.addEventListener('toggle', () => {
+    if (!d.open || d.children[1]) return;
+    const filas = meses.map((m, i) => `<tr><td>${mesC(m)}</td>${series.map(s => `<td>${s.v[i] == null ? '' : fmt(s.v[i])}</td>`).join('')}</tr>`).reverse();
+    d.insertAdjacentHTML('beforeend', `<div class="tabla" tabindex="0" role="region" aria-label="Tabla de datos"><table><thead><tr><th>Mes</th>${series.map(s => `<th>${s.n}</th>`).join('')}</tr></thead><tbody>${filas.join('')}</tbody></table></div>`);
+  });
+  return d;
 }
 
-function processRawData(data) {
-    // 1. Find the last date where 'TOTAL_MERCADO' has a real value (> 0)
-    //    This avoids "future" months that only contain checksum columns with 0.0
-    const marketTotals = data.filter(d => d.category === 'TOTAL_MERCADO' && d.value > 0);
+const leyenda = series => `<ul class="leyenda">${series.map(s => `<li style="--c:var(${s.c})">${s.n}</li>`).join('')}</ul>`;
 
-    if (marketTotals.length > 0) {
-        // Sort dates just in case and pick the last one
-        marketTotals.sort((a, b) => new Date(a.date) - new Date(b.date));
-        const maxValidDate = marketTotals[marketTotals.length - 1].date;
+/* cfg: { meses, series:[{n, c, v}], tipo:'linea'|'area'|'barras', fmt, fmtEje, ref:{v,n}, dominio:[a,b],
+          etiquetas: nombre al final de cada línea, leyenda, tabla, alto, titulo } */
+function grafico(caja, cfg) {
+  caja._ro?.disconnect();
+  caja.innerHTML = (cfg.leyenda ? leyenda(cfg.series) : '') + '<div class="lienzo"></div>';
+  const lienzo = caja.querySelector('.lienzo');
+  if (cfg.tabla !== false) caja.append(tablaDatos(cfg.meses, cfg.series, cfg.fmt));
+  const pinta = () => dibuja(lienzo, cfg);
+  let ancho = 0;
+  caja._ro = new ResizeObserver(() => {
+    if (lienzo.clientWidth !== ancho) { ancho = lienzo.clientWidth; pinta(); }
+  });
+  caja._ro.observe(lienzo);
+}
 
-        // 2. Filter rawData to exclude anything after that date
-        rawData = data.filter(d => d.date <= maxValidDate);
+function dibuja(lienzo, cfg) {
+  const { meses, series, tipo = 'linea', fmt, fmtEje = fmt, ref, alto = 300 } = cfg;
+  const W = lienzo.clientWidth, n = meses.length;
+  if (!W) return;
+  const apila = tipo !== 'linea';
+
+  // Límites de cada valor: apilados (positivos y negativos por separado) o directos
+  const sup = Array(n).fill(0), inf = Array(n).fill(0);
+  const pares = series.map(s => s.v.map((v, i) => {
+    if (v == null) return null;
+    if (!apila) return [0, v];
+    const a = v >= 0 ? sup : inf, ini = a[i];
+    return [ini, a[i] += v];
+  }));
+  const todos = pares.flat().filter(Boolean).flat().concat(ref ? [ref.v] : []);
+  const ticks = cfg.dominio ? escala(...cfg.dominio) : escala(Math.min(0, ...todos), Math.max(0, ...todos), alto < 260 ? 5 : 7);
+  const y0 = ticks[0], y1 = cfg.dominio ? cfg.dominio[1] : ticks.at(-1);
+
+  const margenDer = cfg.etiquetas ? Math.max(...series.map(s => cfg.etiquetas(s).length)) * 7.2 + 14 : 10;
+  const M = { t: 12, r: margenDer, b: 26, l: Math.max(...ticks.map(t => fmtEje(t).length)) * 7.4 + 10 };
+  const iw = W - M.l - M.r, ih = alto - M.t - M.b;
+  const banda = iw / n;
+  const X = i => tipo === 'barras' ? M.l + banda * (i + .5) : M.l + (n > 1 ? i / (n - 1) : 0) * iw;
+  const Y = v => M.t + (y1 - v) / (y1 - y0) * ih;
+  let g = '';
+
+  for (const t of ticks) {
+    g += `<line x1="${M.l}" x2="${W - M.r}" y1="${Y(t)}" y2="${Y(t)}" stroke="var(--grid)"/>`
+      + `<text x="${M.l - 8}" y="${Y(t) + 4}" text-anchor="end">${fmtEje(t)}</text>`;
+  }
+  for (const [i, t] of marcasX(meses, iw)) {
+    const x = Math.min(X(i), W - t.length * 3.6);
+    g += `<text x="${x}" y="${alto - 6}" text-anchor="middle">${t}</text>`;
+  }
+
+  const camino = pts => pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join('');
+  series.forEach((s, k) => {
+    const idx = pares[k].map((p, i) => p && i).filter(i => i !== null);
+    if (!idx.length) return;
+    if (tipo === 'barras') {
+      const w = Math.min(24, banda * .7);
+      for (const i of idx) {
+        const [a, b] = pares[k][i].map(Y), h = Math.abs(a - b) - 1.5;
+        if (h > 0) g += `<rect x="${X(i) - w / 2}" y="${Math.min(a, b) + .75}" width="${w}" height="${h}" fill="var(${s.c})"/>`;
+      }
+    } else if (tipo === 'area') {
+      g += `<path d="${camino(idx.map(i => [X(i), Y(pares[k][i][1])]).concat(idx.slice().reverse().map(i => [X(i), Y(pares[k][i][0])])))}Z" fill="var(${s.c})" stroke="var(--bg)" stroke-width="1.5"/>`;
     } else {
-        // Fallback if no TOTAL_MERCADO found
-        rawData = data.filter(d => d.value !== null && d.value !== '');
+      g += `<path d="${camino(idx.map(i => [X(i), Y(pares[k][i][1])]))}" fill="none" stroke="var(${s.c})" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>`;
+      const u = idx.at(-1);
+      g += `<circle cx="${X(u)}" cy="${Y(pares[k][u][1])}" r="4.5" fill="var(${s.c})" stroke="var(--bg)" stroke-width="2"/>`;
     }
+  });
+  if (y0 <= 0) g += `<line x1="${M.l}" x2="${W - M.r}" y1="${Y(0)}" y2="${Y(0)}" stroke="var(--ink)" stroke-width="1.2"/>`;
+  if (ref) g += `<line x1="${M.l}" x2="${W - M.r}" y1="${Y(ref.v)}" y2="${Y(ref.v)}" stroke="var(--ink2)" stroke-width="1.5" stroke-dasharray="6 4"/>`;
 
-    populateFilters();
-    updateDashboard();
+  if (cfg.etiquetas) {
+    // Etiquetas al final de la línea, separadas al menos 16 px si convergen
+    const e = series.map((s, k) => {
+      const p = pares[k].at(-1);
+      return p && { t: cfg.etiquetas(s), y: Y(apila ? (p[0] + p[1]) / 2 : p[1]) };
+    }).filter(Boolean).sort((a, b) => a.y - b.y);
+    e.forEach((a, i) => { if (i) a.y = Math.max(a.y, e[i - 1].y + 16); });
+    const sobra = (e.at(-1)?.y ?? 0) - (alto - M.b);
+    if (sobra > 0) { e.at(-1).y -= sobra; for (let i = e.length - 2; i >= 0; i--) e[i].y = Math.min(e[i].y, e[i + 1].y - 16); }
+    for (const a of e) g += `<text class="fin" x="${W - M.r + 10}" y="${a.y + 4}">${a.t}</text>`;
+  }
+
+  lienzo.innerHTML = `<svg viewBox="0 0 ${W} ${alto}" height="${alto}" tabindex="0" role="img" aria-label="${cfg.titulo}. Use las flechas para recorrer los meses.">${g}<g class="cursor"></g></svg><div class="tip" hidden></div>`;
+
+  // Cursor y tooltip, con ratón, dedo o teclado
+  const svg = lienzo.querySelector('svg'), cur = lienzo.querySelector('.cursor'), tip = lienzo.querySelector('.tip');
+  let act = n - 1;
+  const oculta = () => { tip.hidden = true; cur.innerHTML = ''; };
+  const muestra = i => {
+    act = Math.max(0, Math.min(n - 1, i));
+    const x = X(act);
+    cur.innerHTML = `<line x1="${x}" x2="${x}" y1="${M.t}" y2="${alto - M.b}" stroke="var(--ink2)"/>` + (tipo === 'linea'
+      ? series.map((s, k) => pares[k][act] ? `<circle cx="${x}" cy="${Y(pares[k][act][1])}" r="4.5" fill="var(${s.c})" stroke="var(--bg)" stroke-width="2"/>` : '').join('') : '');
+    tip.innerHTML = `<b>${mesC(meses[act])}</b>` + series.map(s =>
+      `<span><span><i style="background:var(${s.c});align-self:center"></i>${s.n}</span><em>${s.v[act] == null ? 's/d' : fmt(s.v[act])}</em></span>`).join('')
+      + (ref ? `<span>${ref.n}</span>` : '');
+    tip.hidden = false;
+    const tw = tip.offsetWidth;
+    tip.style.left = Math.max(0, Math.min(W - tw, x + 14 + tw > W ? x - tw - 14 : x + 14)) + 'px';
+  };
+  const desde = ev => {
+    const x = ev.clientX - svg.getBoundingClientRect().left;
+    muestra(tipo === 'barras' ? Math.floor((x - M.l) / banda) : Math.round((x - M.l) / iw * (n - 1)));
+  };
+  svg.addEventListener('pointermove', desde);
+  svg.addEventListener('pointerdown', desde);
+  svg.addEventListener('pointerleave', oculta);
+  svg.addEventListener('focus', () => svg.matches(':focus-visible') && muestra(act));
+  svg.addEventListener('blur', oculta);
+  svg.addEventListener('keydown', ev => {
+    const d = { ArrowLeft: -1, ArrowRight: 1, PageUp: -12, PageDown: 12, Home: -n, End: n }[ev.key];
+    if (d) { ev.preventDefault(); muestra(act + d); }
+  });
 }
 
-function populateFilters() {
-    // Extract unique companies (excluding aggregates if desired, but we keep them for now)
-    // Actually, distinct companies are needed.
-    const companies = [...new Set(rawData.map(d => d.company))].filter(c => c !== 'TOTAL_MERCADO').sort();
+function paneles(caja, meses, porOp, comun) {
+  caja.innerHTML = leyenda(porOp[0].series) + porOp.map(p => `<div><h3>${p.op}</h3><div></div></div>`).join('');
+  caja.querySelectorAll(':scope > div > div').forEach((el, i) =>
+    grafico(el, { meses, series: porOp[i].series, tabla: false, titulo: porOp[i].op, ...comun }));
+  caja.append(tablaDatos(meses, porOp.flatMap(p => p.series.map(s => ({ n: `${p.op} ${s.n.toLowerCase()}`, v: s.v }))), comun.fmt));
+}
 
-    companies.forEach(c => {
-        const opt = document.createElement('option');
-        opt.value = c;
-        opt.textContent = c;
-        companySelect.appendChild(opt);
+// ---------- Contenido ----------
+
+function cabecera(D, dens, ihh) {
+  const n = D.meses.length - 1, T = D.total, ult = D.meses[n];
+  const desde = s => (s[n] / s[n - 12] - 1) * 100;
+  const pre = suma(...OPS.map(o => D.operadores[o].modalidad.PREPAGO));
+  const modT = suma(...OPS.flatMap(o => MODS.map(([m]) => D.operadores[o].modalidad[m])));
+  const ppre = cociente(pre, modT);
+
+  // El texto se redacta a partir de los datos: sigue siendo correcto tras cada actualización
+  const aporte = OPS.map(o => [o, D.operadores[o].total[n] - D.operadores[o].total[n - 12]]);
+  const dT = T[n] - T[n - 12];
+  const mayor = aporte.sort((a, b) => dT < 0 ? a[1] - b[1] : b[1] - a[1])[0];
+  const cant = v => Math.abs(v) >= 1e6 ? n1(Math.abs(v) / 1e6) + ' millones' : n0(Math.abs(v) / 1e3) + ' mil';
+  $('lead').textContent = `En ${mesL(ult)} había ${n1(T[n] / 1e6)} millones de líneas activas, ${cant(dT)} ${dT < 0 ? 'menos' : 'más'} que un año antes. `
+    + `${dT < 0 ? 'La mayor reducción' : 'El mayor aumento'} fue ${dT < 0 ? 'la' : 'el'} de ${mayor[0]}: ${cant(mayor[1])}.`;
+
+  const chispa = s => {
+    const v = s.slice(-61), a = Math.min(...v), b = Math.max(...v), y = x => 31 - (x - a) / (b - a || 1) * 28;
+    return `<svg viewBox="0 0 200 34" preserveAspectRatio="none" aria-hidden="true"><path d="${v.map((x, i) => (i ? 'L' : 'M') + (i / 60 * 200).toFixed(1) + ' ' + y(x).toFixed(1)).join('')}" fill="none" stroke="#7fd0e8" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
+  };
+  const kpis = [
+    ['Líneas activas', n1(T[n] / 1e6) + ' M', signo(desde(T), pct) + ' en un año', T],
+    ['Líneas por 100 habitantes', n1(dens[n]), signo(dens[n] - dens[n - 12], n1) + ' en un año', dens],
+    ['Líneas prepago', pct(ppre[n]), signo(ppre[n] - ppre[n - 12], n1) + ' puntos en un año', ppre],
+    ['Concentración (IHH)', n0(ihh[n]), signo(ihh[n] - ihh[n - 12], n0) + ' en un año', ihh],
+  ];
+  $('kpis').innerHTML = kpis.map(([t, v, c, s]) => `<div><dt>${t}</dt><dd class="v">${v}</dd><dd class="c">${c}</dd>${chispa(s)}</div>`).join('');
+  $('kpis').insertAdjacentHTML('afterend', '<p class="aclara">Las líneas pequeñas muestran los últimos cinco años.</p>');
+  $('corte').textContent = `Corte: ${mesL(ult)}.`;
+}
+
+function explorador(D) {
+  const dim = $('f-dim'), op = $('f-op'), med = $('f-med'), per = $('f-per');
+  op.innerHTML = '<option value="">Todos</option>' + OPS.map(o => `<option>${o}</option>`).join('');
+
+  const actualiza = () => {
+    const d = dim.value, ops = op.value && d !== 'operador' ? [op.value] : OPS;
+    op.disabled = d === 'operador';
+    const partOpt = med.querySelector('[value=part]');
+    partOpt.disabled = d === 'total';
+    if (d === 'total' && med.value === 'part') med.value = 'nivel';
+
+    const agrega = f => suma(...ops.map(o => f(D.operadores[o])));
+    let series = {
+      operador: () => OPS.map(o => ({ n: o, c: '--' + o, v: D.operadores[o].total })),
+      modalidad: () => MODS.map(([k, n]) => ({ n, c: '--' + k, v: agrega(o => o.modalidad[k]) })),
+      servicio: () => SERVS.map(([k, n, c]) => ({ n, c, v: agrega(o => o.servicio[k]) })),
+      total: () => [{ n: op.value || 'Total', c: op.value ? '--' + op.value : '--OTECEL', v: agrega(o => o.total) }],
+    }[d]();
+
+    const m = med.value;
+    // Con TTUP cercano a cero, su variación anual no es informativa
+    if (m === 'anual') series = series.filter(s => s.n !== 'TTUP').map(s => ({ ...s, v: varAnual(s.v) }));
+    if (m === 'part') { const t = suma(...series.map(s => s.v)); series = series.map(s => ({ ...s, v: cociente(s.v, t) })); }
+
+    let ini = +per.value ? D.meses.length - per.value : 0;
+    ini = Math.max(ini, Math.min(...series.map(s => s.v.findIndex(v => v != null))));
+    const meses = D.meses.slice(ini);
+    series = series.map(s => ({ ...s, v: s.v.slice(ini) }));
+
+    const que = { nivel: 'Líneas activas', part: 'Participación en las líneas activas', anual: 'Variación anual de las líneas activas' }[m];
+    const por = { operador: ' por operador', modalidad: ' por modalidad', servicio: ' por tipo de servicio', total: '' }[d];
+    const quien = d !== 'operador' && op.value ? `, ${op.value}` : '';
+    const titulo = `${que}${por}${quien}, ${meses[0].slice(0, 4)}-${meses.at(-1).slice(0, 4)}`;
+    $('exp-titulo').textContent = titulo;
+    $('exp-sub').textContent = { nivel: 'Millones de líneas (M)', part: 'Porcentaje del total', anual: 'Cambio porcentual frente al mismo mes del año anterior' }[m]
+      + `, de ${mesL(meses[0])} a ${mesL(meses.at(-1))}`;
+    const angosto = innerWidth < 600;
+    grafico($('g-exp'), {
+      meses, series, titulo, alto: angosto ? 340 : 420,
+      tipo: m === 'part' ? 'area' : 'linea',
+      dominio: m === 'part' ? [0, 100] : null,
+      fmt: m === 'nivel' ? n0 : pct,
+      fmtEje: m === 'nivel' ? v => n0(v / 1e6) + (v ? ' M' : '') : v => n0(v) + '%',
+      leyenda: series.length > 3 || (angosto && series.length > 1),
+      etiquetas: s => (series.length > 3 || angosto || series.length === 1 ? '' : s.n + ' ') + (m === 'nivel' ? mill(s.v.at(-1)) : pct(s.v.at(-1))),
     });
-
-    // Extract unique categories (clean ones)
-    const categories = [...new Set(rawData.map(d => d.category))]
-        .filter(c => !EXCLUDED_CATEGORIES.includes(c) && !TOTAL_CATEGORIES.includes(c))
-        .sort();
-
-    categories.forEach(c => {
-        const opt = document.createElement('option');
-        opt.value = c;
-        opt.textContent = c;
-        categorySelect.appendChild(opt);
-    });
+  };
+  [dim, op, med, per].forEach(s => s.addEventListener('change', actualiza));
+  actualiza();
 }
 
-function processDataForChart() {
-    const selectedCompany = companySelect.value;
-    const selectedCategory = categorySelect.value;
+function inicia(D) {
+  const n = D.meses.length;
+  const dens = cociente(D.total, D.poblacion);
+  const ihh = D.total.map((t, i) => OPS.reduce((s, o) => s + (D.operadores[o].total[i] / t * 100) ** 2, 0));
+  cabecera(D, dens, ihh);
+  explorador(D);
 
-    let filteredData = [];
-    let datasets = [];
-    let labels = [];
+  grafico($('g-neto'), {
+    meses: D.meses.slice(-24), tipo: 'barras', alto: 300, leyenda: true, titulo: 'Cambio mensual de líneas por operador',
+    series: OPS.map(o => ({ n: o, c: '--' + o, v: D.operadores[o].total.map((v, i, a) => i ? (v - a[i - 1]) / 1e3 : null).slice(n - 24) })),
+    fmt: v => signo(v, n1), fmtEje: n0,
+  });
 
-    // Get all unique dates sorted
-    const allDates = [...new Set(rawData.map(d => d.date))].sort();
-    labels = allDates;
+  const maxMod = Math.max(...OPS.flatMap(o => D.operadores[o].modalidad.PREPAGO)) / 1e6;
+  paneles($('g-mod'), D.meses, OPS.map(op => ({
+    op, series: MODS.slice(0, 2).map(([k, nom]) => ({ n: nom, c: '--' + k, v: D.operadores[op].modalidad[k].map(v => v / 1e6) })),
+  })), { alto: 230, dominio: [0, escala(0, maxMod).at(-1)], fmt: nf(2), fmtEje: n0, etiquetas: s => n1(s.v.at(-1)) });
 
-    // SCENARIO 1: ALL Companies, ALL Categories -> Show Total Market
-    if (selectedCompany === 'ALL' && selectedCategory === 'ALL') {
-        const dataPoints = allDates.map(date => {
-            // Try to find TOTAL_MERCADO record first
-            const record = rawData.find(r => r.date === date && r.category === 'TOTAL_MERCADO');
-            if (record) return record.value;
+  const ini = D.operadores.CNT.servicio.TELEFONIA.findIndex(v => v != null);
+  paneles($('g-serv'), D.meses.slice(ini), OPS.map(op => {
+    const s = D.operadores[op].servicio, t = suma(...SERVS.map(([k]) => s[k]));
+    return { op, series: SERVS.map(([k, nom, c]) => ({ n: nom, c, v: cociente(s[k], t).slice(ini) })) };
+  }), { alto: 230, tipo: 'area', dominio: [0, 100], fmt: pct, fmtEje: v => n0(v) + '%' });
 
-            // Fallback: Sum of TOTAL_EMPRESA for all companies
-            const companies = [...new Set(rawData.map(d => d.company))].filter(c => c !== 'TOTAL_MERCADO');
-            return companies.reduce((sum, comp) => {
-                const r = rawData.find(d => d.date === date && d.company === comp && d.category === 'TOTAL_EMPRESA');
-                return sum + (r ? r.value : 0);
-            }, 0);
-        });
-
-        datasets.push({
-            label: 'Total Mercado',
-            data: dataPoints,
-            borderColor: getColor(0),
-            backgroundColor: getColor(0),
-            fill: false, // Clean line
-            tension: 0.4,
-            pointRadius: 0,
-            pointHoverRadius: 6
-        });
-    }
-    // SCENARIO 2: ALL Companies, Specific Category -> Show that Category per Company
-    else if (selectedCompany === 'ALL' && selectedCategory !== 'ALL') {
-        const companies = [...new Set(rawData.map(d => d.company))].filter(c => c !== 'TOTAL_MERCADO');
-
-        companies.forEach((comp, index) => {
-            const dataPoints = allDates.map(date => {
-                const record = rawData.find(r => r.date === date && r.company === comp && r.category === selectedCategory);
-                return record ? record.value : 0;
-            });
-
-            datasets.push({
-                label: comp,
-                data: dataPoints,
-                borderColor: getColor(index),
-                backgroundColor: getColor(index),
-                fill: false,
-                tension: 0.4,
-                pointRadius: 0,
-                pointHoverRadius: 6
-            });
-        });
-    }
-    // SCENARIO 3: Specific Company, ALL Categories -> Show Total for that Company
-    else if (selectedCompany !== 'ALL' && selectedCategory === 'ALL') {
-        const dataPoints = allDates.map(date => {
-            const record = rawData.find(r => r.date === date && r.company === selectedCompany && r.category === 'TOTAL_EMPRESA');
-            return record ? record.value : 0;
-        });
-
-        datasets.push({
-            label: `${selectedCompany} (Total)`,
-            data: dataPoints,
-            borderColor: getColor(0),
-            backgroundColor: getColor(0),
-            fill: false,
-            tension: 0.4,
-            pointRadius: 0,
-            pointHoverRadius: 6
-        });
-    }
-    // SCENARIO 4: Specific Company, Specific Category -> Single Line
-    else {
-        const dataPoints = allDates.map(date => {
-            const record = rawData.find(r => r.date === date && r.company === selectedCompany && r.category === selectedCategory);
-            return record ? record.value : 0;
-        });
-
-        datasets.push({
-            label: `${selectedCompany} - ${selectedCategory}`,
-            data: dataPoints,
-            borderColor: getColor(0),
-            backgroundColor: getColor(0),
-            fill: false,
-            tension: 0.4,
-            pointRadius: 0,
-            pointHoverRadius: 6
-        });
-    }
-
-    // --- POST-PROCESAMIENTO PARA BARRAS (STACKED 100%) ---
-    if (currentChartType === 'bar') {
-        const totals = new Array(labels.length).fill(0);
-
-        // 1. Calcular totales por fecha (suma vertical)
-        for (let i = 0; i < labels.length; i++) {
-            datasets.forEach(ds => {
-                totals[i] += ds.data[i] || 0;
-            });
-        }
-
-        // 2. Normalizar a porcentajes (0-100)
-        datasets.forEach(ds => {
-            ds.data = ds.data.map((val, i) => {
-                const t = totals[i];
-                return t > 0 ? (val / t) * 100 : 0;
-            });
-            // Config colores sólidos para barras
-            ds.backgroundColor = ds.borderColor;
-            ds.borderWidth = 0;
-        });
-    }
-
-    return { labels, datasets };
+  grafico($('g-dens'), {
+    meses: D.meses, alto: 280, titulo: 'Líneas activas por cada 100 habitantes', fmt: n1, fmtEje: n0,
+    series: [{ n: 'Densidad', c: '--OTECEL', v: dens }], ref: { v: 100, n: 'Referencia: 100, una línea por habitante' },
+    etiquetas: s => n1(s.v.at(-1)),
+  });
+  grafico($('g-ihh'), {
+    meses: D.meses, alto: 280, titulo: 'Índice Herfindahl-Hirschman', fmt: n0,
+    series: [{ n: 'IHH', c: '--OTECEL', v: ihh }], etiquetas: s => n0(s.v.at(-1)),
+  });
 }
 
-function updateChart(data) {
-    if (chartInstance) {
-        chartInstance.destroy();
-    }
-
-    const isBar = currentChartType === 'bar';
-
-    chartInstance = new Chart(ctx, {
-        type: currentChartType,
-        data: {
-            labels: data.labels,
-            datasets: data.datasets
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            interaction: {
-                mode: 'index',
-                intersect: false,
-            },
-            plugins: {
-                legend: {
-                    position: 'top',
-                    labels: { color: '#cbd5e1', font: { family: 'Outfit', size: 12 }, usePointStyle: true }
-                },
-                tooltip: {
-                    backgroundColor: 'rgba(15, 23, 42, 0.9)',
-                    titleColor: '#fff',
-                    bodyColor: '#cbd5e1',
-                    borderColor: 'rgba(255,255,255,0.1)',
-                    borderWidth: 1,
-                    padding: 12,
-                    displayColors: true,
-                    callbacks: {
-                        label: function (context) {
-                            let label = context.dataset.label || '';
-                            if (label) {
-                                label += ': ';
-                            }
-                            if (context.parsed.y !== null) {
-                                if (isBar) {
-                                    return label + context.parsed.y.toFixed(2) + '%';
-                                } else {
-                                    return label + new Intl.NumberFormat('es-EC').format(context.parsed.y);
-                                }
-                            }
-                            return label;
-                        }
-                    }
-                }
-            },
-            scales: {
-                x: {
-                    stacked: isBar,
-                    ticks: { color: '#94a3b8' },
-                    grid: { color: 'rgba(255, 255, 255, 0.05)' }
-                },
-                y: {
-                    stacked: isBar,
-                    max: isBar ? 100 : undefined,
-                    ticks: {
-                        color: '#94a3b8',
-                        callback: function (value) {
-                            if (isBar) return value + '%';
-
-                            if (value >= 1000000) return (value / 1000000).toFixed(1) + 'M';
-                            if (value >= 1000) return (value / 1000).toFixed(0) + 'K';
-                            return value;
-                        }
-                    },
-                    grid: { color: 'rgba(255, 255, 255, 0.05)' }
-                }
-            },
-            animation: {
-                duration: 1000,
-                easing: 'easeOutQuart'
-            }
-        }
-    });
-}
-
-function updateKPIs(data) {
-    // 1. Calculate Monthly stats (Latest vs Previous Month)
-    const latestDate = data.labels[data.labels.length - 1];
-    const prevDate = data.labels[data.labels.length - 2];
-
-    // 2. Calculate Annual stats (Latest vs Same Month Previous Year)
-    // Assuming dates are YYYY-MM-DD
-    const latestDateObj = new Date(latestDate);
-    const yearAgoDateObj = new Date(latestDateObj);
-    yearAgoDateObj.setFullYear(latestDateObj.getFullYear() - 1);
-    // Format back to YYYY-MM-DD to find index (basic fix, assumes nice ISO dates from script)
-    const yearAgoDateStr = yearAgoDateObj.toISOString().split('T')[0];
-
-    // Find index of year ago date
-    const yearAgoIndex = data.labels.indexOf(yearAgoDateStr);
-
-    let currentTotal = 0;
-    let prevMonthTotal = 0;
-    let prevYearTotal = 0;
-
-    data.datasets.forEach(ds => {
-        const currVal = ds.data[ds.data.length - 1] || 0;
-        const prevMVal = ds.data[ds.data.length - 2] || 0;
-
-        // Year ago value
-        let prevYVal = 0;
-        if (yearAgoIndex !== -1) {
-            prevYVal = ds.data[yearAgoIndex] || 0;
-        }
-
-        currentTotal += currVal;
-        prevMonthTotal += prevMVal;
-        prevYearTotal += prevYVal;
-    });
-
-    // Monthly Variation
-    const diffMonth = currentTotal - prevMonthTotal;
-    const pctMonth = prevMonthTotal > 0 ? (diffMonth / prevMonthTotal) * 100 : 0;
-
-    // Annual Variation
-    const diffYear = currentTotal - prevYearTotal;
-    const pctYear = prevYearTotal > 0 ? (diffYear / prevYearTotal) * 100 : 0;
-
-    summaryCards.innerHTML = `
-        <div class="summary-card">
-            <div class="summary-label">Total (Último Mes)</div>
-            <div class="summary-value">${new Intl.NumberFormat('es-EC').format(currentTotal.toFixed(0))}</div>
-        </div>
-        
-        <div class="summary-card">
-            <div class="summary-label">Variación Mensual</div>
-            <div class="summary-value" style="color: ${diffMonth >= 0 ? '#10b981' : '#ef4444'}">
-                ${diffMonth >= 0 ? '↑' : '↓'} ${Math.abs(pctMonth).toFixed(2)}%
-            </div>
-        </div>
-
-        <div class="summary-card">
-            <div class="summary-label">Variación Anual</div>
-            <div class="summary-value" style="color: ${diffYear >= 0 ? '#10b981' : '#ef4444'}">
-                ${yearAgoIndex !== -1 ? (diffYear >= 0 ? '↑' : '↓') + ' ' + Math.abs(pctYear).toFixed(2) + '%' : 'N/A'}
-            </div>
-            <div class="summary-label" style="font-size: 0.7rem; margin-top: 4px;">vs. Año Anterior</div>
-        </div>
-
-        <div class="summary-card">
-            <div class="summary-label">${latestDate}</div>
-        </div>
-    `;
-}
-
-function updateDashboard() {
-    if (rawData.length === 0) return;
-    const chartData = processDataForChart();
-    updateChart(chartData);
-    updateKPIs(chartData);
-}
-
-// Helpers
-function getColor(index, alpha = 1) {
-    const colors = [
-        `rgba(99, 102, 241, ${alpha})`,   // Indigo
-        `rgba(236, 72, 153, ${alpha})`,   // Pink
-        `rgba(16, 185, 129, ${alpha})`,   // Emerald
-        `rgba(245, 158, 11, ${alpha})`,   // Amber
-        `rgba(59, 130, 246, ${alpha})`,   // Blue
-        `rgba(139, 92, 246, ${alpha})`,   // Violet
-        `rgba(20, 184, 166, ${alpha})`,   // Teal
-        `rgba(249, 115, 22, ${alpha})`    // Orange
-    ];
-    return colors[index % colors.length];
-}
+fetch('output/telefonia.json', { cache: 'no-cache' })
+  .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+  .then(inicia)
+  .catch(e => {
+    console.error(e);
+    $('lead').textContent = 'No se pudieron cargar los datos. Si abrió el archivo directamente, use un servidor local: python -m http.server 8080';
+  });

@@ -1,149 +1,96 @@
-import os
-import requests
-from bs4 import BeautifulSoup
+# -*- coding: utf-8 -*-
+"""Descarga de ARCOTEL el par más reciente de Excel (1.1.1 servicio y 1.1.2 modalidad)."""
+from __future__ import annotations
+
+import io
 import re
 import time
+import zipfile
+from pathlib import Path
+from urllib.parse import unquote, urljoin
 
-# URL de la página
+import requests
+from bs4 import BeautifulSoup
+
 BASE_URL = "https://www.arcotel.gob.ec/lineas-activas/"
-
-# Carpeta de destino
-DOWNLOAD_DIR = "datos_descargados"
-
-# Mapeo de meses en español a números para ordenar
-MESES = {
-    'enero': 1, 'febrero': 2, 'marzo': 3, 'abril': 4, 'mayo': 5, 'junio': 6,
-    'julio': 7, 'agosto': 8, 'septiembre': 9, 'octubre': 10, 'noviembre': 11, 'diciembre': 12,
-    'ene': 1, 'feb': 2, 'mar': 3, 'abr': 4, 'may': 5, 'jun': 6,
-    'jul': 7, 'ago': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dic': 12
+DOWNLOAD_DIR = Path(__file__).resolve().parent / "datos_descargados"
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 }
+MESES = {m: i for i, m in enumerate(
+    ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"], 1)}
 
-def obtener_fecha_desde_texto(texto):
-    """
-    Intenta extraer (año, mes) de un texto (URL o nombre).
-    Retorna (año, mes) o (0, 0) si no encuentra.
-    """
-    # Patrón 1: _Mes_Año (ej: _octubre_2025)
-    match = re.search(r'[_\-\s]([a-zA-Z]+)[_\-\s]+(\d{4})', texto, re.IGNORECASE)
-    if match:
-        mes_str = match.group(1).lower()
-        anio = int(match.group(2))
-        mes_num = MESES.get(mes_str, 0)
-        if mes_num > 0:
-            return anio, mes_num
-            
-    # Patrón 2: Mes-Año (ej: oct-2025)
-    match = re.search(r'([a-zA-Z]+)-(\d{4})', texto, re.IGNORECASE)
-    if match:
-        mes_str = match.group(1).lower()
-        anio = int(match.group(2))
-        mes_num = MESES.get(mes_str, 0)
-        if mes_num > 0:
-            return anio, mes_num
-            
-    return 0, 0
 
-def identificar_tipo_archivo(nombre_archivo):
-    """Retorna 'servicio', 'modalidad' o None según el nombre."""
-    nombre = nombre_archivo.lower()
-    if '1.1.1' in nombre or 'servicio' in nombre:
-        return 'servicio'
-    if '1.1.2' in nombre or 'modalidad' in nombre:
-        return 'modalidad'
+def fecha_desde_nombre(nombre: str) -> tuple[int, int] | None:
+    """'..._agosto_2026.xlsx' o '..._Abr-2023.xlsx' -> (2026, 8)."""
+    for mes, anio in re.findall(r"([a-zA-Z]+)[_\-\s]+(\d{4})", nombre):
+        num = MESES.get(mes.lower()[:3])
+        if num:
+            return int(anio), num
     return None
 
-def descargar_archivos_recientes():
-    # Crear carpeta si no existe
-    if not os.path.exists(DOWNLOAD_DIR):
-        os.makedirs(DOWNLOAD_DIR)
 
-    print(f"Conectando a {BASE_URL}...")
-    try:
+def tipo_archivo(nombre: str) -> str | None:
+    if nombre.startswith("1.1.1"):
+        return "servicio"
+    if nombre.startswith("1.1.2"):
+        return "modalidad"
+    return None
 
-        # Timeout added to prevent hanging ("atorarse")
-        response = requests.get(BASE_URL, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'}, timeout=15)
-        response.raise_for_status()
-    except Exception as e:
-        print(f"ERROR CRÍTICO al conectar con {BASE_URL}")
-        print(f"Detalle: {e}")
-        return
 
-    soup = BeautifulSoup(response.content, 'html.parser')
-    links = soup.find_all('a', href=True)
-    
-    # Diccionario para agrupar: {(anio, mes): {'servicio': url, 'modalidad': url}}
-    disponibles = {}
+def pares_completos(nombres: dict[str, str]) -> dict[tuple[int, int], dict[str, str]]:
+    """{nombre: ubicación} -> {(año, mes): {'servicio': ubicación, 'modalidad': ubicación}}."""
+    pares: dict[tuple[int, int], dict[str, str]] = {}
+    for nombre, ubicacion in nombres.items():
+        tipo, fecha = tipo_archivo(nombre), fecha_desde_nombre(nombre)
+        if tipo and fecha:
+            pares.setdefault(fecha, {})[tipo] = ubicacion
+    return {f: p for f, p in pares.items() if len(p) == 2}
 
-    for link in links:
-        href = link['href']
-        nombre = os.path.basename(href)
-        
-        # Filtramos solo excels
-        if not (href.lower().endswith('.xlsx') or href.lower().endswith('.xls')):
-            continue
-            
-        anio, mes = obtener_fecha_desde_texto(nombre)
-        if anio == 0 or mes == 0:
-             # Intento con el href completo si el nombre falla
-             anio, mes = obtener_fecha_desde_texto(href)
-        
-        if anio > 0 and mes > 0:
-            tipo = identificar_tipo_archivo(nombre)
-            if tipo:
-                key = (anio, mes)
-                if key not in disponibles:
-                    disponibles[key] = {}
-                disponibles[key][tipo] = {'url': href, 'nombre': nombre}
 
-    if not disponibles:
-        print("No se encontraron archivos válidos.")
-        return
-
-    # Buscar la fecha más reciente que tenga AMBOS archivos
-    fechas_ordenadas = sorted(disponibles.keys(), reverse=True)
-    
-    ultima_fecha_completa = None
-    for fecha in fechas_ordenadas:
-        archivos = disponibles[fecha]
-        if 'servicio' in archivos and 'modalidad' in archivos:
-            ultima_fecha_completa = fecha
-            break
-    
-    if not ultima_fecha_completa:
-        print("ADVERTENCIA: No se encontró ningun mes con el par completo (1.1.1 y 1.1.2).")
-        print("Descargando lo más reciente disponible individualmente...")
-        # Fallback: descargar lo más reciente que haya de cada uno
-        # (Lógica simplificada para no bloquear: tomamos el top 1 de cada tipo si existe)
-        return
-
-    anio_sel, mes_sel = ultima_fecha_completa
-    print(f"\nFecha más reciente encontrada con datos completos: {mes_sel:02d}-{anio_sel}")
-    
-    archivos_a_descargar = [
-        disponibles[ultima_fecha_completa]['servicio'],
-        disponibles[ultima_fecha_completa]['modalidad']
-    ]
-    
-    for archivo in archivos_a_descargar:
-        nombre_final = archivo['nombre']
-        url = archivo['url']
-        local_path = os.path.join(DOWNLOAD_DIR, nombre_final)
-        
-        print(f"Verificando {nombre_final}...")
-        
-        # Descargar siempre para verificar integridad o si cambió (se podría chequear size, pero overwrite es más seguro pre-commit)
+def _get(url: str, intentos: int = 4) -> bytes:
+    for i in range(intentos):
         try:
-            print(f" - Descargando de {url}...")
-            r = requests.get(url, stream=True)
+            r = requests.get(url, headers=HEADERS, timeout=60)
             r.raise_for_status()
-            with open(local_path, 'wb') as f:
-                for chunk in r.iter_content(chunk_size=8192):
-                    f.write(chunk)
-            print(" - Descarga OK")
-        except Exception as e:
-            print(f" - Error descargando: {e}")
+            return r.content
+        except requests.RequestException as e:
+            if i == intentos - 1:
+                raise
+            print(f"  Reintento {i + 1} tras error: {e}")
+            time.sleep(5 * 2 ** i)
+    raise RuntimeError("inalcanzable")
 
-    print("\nProceso de descarga finalizado.")
+
+def descargar_archivos_recientes() -> tuple[int, int]:
+    print(f"Consultando {BASE_URL}")
+    soup = BeautifulSoup(_get(BASE_URL), "html.parser")
+    enlaces = {}
+    for a in soup.find_all("a", href=True):
+        url = urljoin(BASE_URL, a["href"])
+        nombre = Path(unquote(url)).name
+        if nombre.lower().endswith(".xlsx"):
+            enlaces[nombre] = url
+
+    pares = pares_completos(enlaces)
+    if not pares:
+        raise RuntimeError("ARCOTEL no muestra ningún mes con ambos archivos (1.1.1 y 1.1.2).")
+    fecha = max(pares)
+    print(f"Mes más reciente con el par completo: {fecha[0]}-{fecha[1]:02d}")
+
+    DOWNLOAD_DIR.mkdir(exist_ok=True)
+    for url in pares[fecha].values():
+        contenido = _get(url)
+        # Un .xlsx es un zip: así se detectan descargas truncadas antes de guardar.
+        with zipfile.ZipFile(io.BytesIO(contenido)) as z:
+            if z.testzip() is not None:
+                raise RuntimeError(f"Archivo dañado: {url}")
+        destino = DOWNLOAD_DIR / Path(unquote(url)).name
+        destino.write_bytes(contenido)
+        print(f"  OK {destino.name} ({len(contenido) / 1024:.0f} KB)")
+    return fecha
+
 
 if __name__ == "__main__":
     descargar_archivos_recientes()

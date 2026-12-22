@@ -1,407 +1,176 @@
 # -*- coding: utf-8 -*-
 """
-ETL Unificado
-Procesa ambos archivos de Excel para generar los CSVs necesarios para el dashboard.
+ETL: toma el par de Excel más reciente de datos_descargados/ y genera en output/:
 
-1. Servicios: 1.1.1-Lineas-activas-por-servicio_y_Densidad_octubre_2025.xlsx
-2. Modalidad: 1.1.2-Lineas-activas-por-modalidad_octubre_2025.xlsx
-
-Salida:
-- output/lineas_por_servicio_long.csv
-- output/lineas_por_modalidad_fact.csv
-- output/validaciones_unificadas.csv
+  telefonia.json                  datos compactos que lee el dashboard
+  telefonia_ecuador.xlsx          libro con indicadores en fórmulas (ver excel_export.py)
+  lineas_por_servicio_long.csv    desde jul 2014 (inicio del desglose en 4 servicios)
+  lineas_por_modalidad_long.csv   desde dic 2008, con sumas de control
+  lineas_por_modalidad_fact.csv   igual, sin sumas de control
+  densidad.csv                    líneas, población y densidad desde dic 2008
+  validaciones.csv / validaciones_modalidad.csv   totales declarados vs. sumas
 """
-
 from __future__ import annotations
 
-import os
+import json
 import re
-import unicodedata
+import warnings
 from datetime import date
+from pathlib import Path
 
 import pandas as pd
 from openpyxl import load_workbook
-from openpyxl.utils import column_index_from_string
 
-# =========================
-# CONFIGURACIÓN GENERAL
-# =========================
-BASE_DIR = r"C:\Users\HP\OneDrive\JpE\Github\telefonia"
-DOWNLOAD_DIR = os.path.join(BASE_DIR, "datos_descargados")
-OUTPUT_DIR = os.path.join(BASE_DIR, "output")
+import excel_export
+from descargar_data import DOWNLOAD_DIR, MESES, pares_completos
 
-# Configuración de Estructura (Separado de los nombres de archivo)
-# File 1 (Servicios)
-FILE_1_SHEET = "Líneas por servicio"
-FILE_1_HEADER_ROW = 11
-FILE_1_START_ROW = 79
-FILE_1_DATE_COL = "A"
-FILE_1_TOTAL_COL = "Q"
-FILE_1_BLOCKS = [
-    ("CONECEL S.A.", ["B", "C", "D", "E"], "F"),
-    ("OTECEL S.A.",  ["G", "H", "I", "J"], "K"),
-    ("CNT EP",       ["L", "M", "N", "O"], "P"),
-]
-FILE_1_FALLBACK_DATE = date(2014, 7, 1)
-
-# File 2 (Modalidad)
-FILE_2_SHEET = "Lineas por modalidad"
-FILE_2_HEADER_ROW = 12
-FILE_2_START_ROW = 13
-FILE_2_DATE_COL = "A"
-FILE_2_TOTAL_COL = "Q"
-FILE_2_BLOCKS = [
-    ("CONECEL S.A.", ["B", "C", "D"], "E"),
-    ("OTECEL S.A.",  ["F", "G", "H"], "I"),
-    ("CNT EP",       ["J", "K", "L"], "M"),
-]
-FILE_2_FALLBACK_DATE = date(2008, 12, 1)
-
-def detect_latest_files():
-    """Busca en datos_descargados el par de archivos más reciente."""
-    print(f"Buscando archivos recientes en: {DOWNLOAD_DIR}")
-    
-    if not os.path.exists(DOWNLOAD_DIR):
-        print(f"ERROR: No existe el directorio {DOWNLOAD_DIR}")
-        return None, None
-
-    files = [f for f in os.listdir(DOWNLOAD_DIR) if f.lower().endswith('.xlsx')]
-    
-    # Regex para extraer fecha
-    # Soporta: 1.1.1..._octubre_2025.xlsx o formatos similares
-    mapa_fechas = {} # (anio, mes) -> {'servicio': path, 'modalidad': path}
-    
-    meses_es = {
-        'ene': 1, 'enero': 1, 'feb': 2, 'febrero': 2, 'mar': 3, 'marzo': 3,
-        'abr': 4, 'abril': 4, 'may': 5, 'mayo': 5, 'jun': 6, 'junio': 6,
-        'jul': 7, 'julio': 7, 'ago': 8, 'agosto': 8, 'sep': 9, 'septiembre': 9,
-        'oct': 10, 'octubre': 10, 'nov': 11, 'noviembre': 11, 'dic': 12, 'diciembre': 12
-    }
-    
-    for f in files:
-        path = os.path.join(DOWNLOAD_DIR, f)
-        
-        # Identificar tipo
-        tipo = None
-        if '1.1.1' in f or 'servicio' in f.lower():
-            tipo = 'servicio'
-        elif '1.1.2' in f or 'modalidad' in f.lower():
-            tipo = 'modalidad'
-        
-        if not tipo: continue
-        
-        # Identificar fecha
-        # Busca _Mes_Año ó Mes-Año
-        match = re.search(r'[_\-\s]([a-zA-Z]+)[_\-\s]+(\d{4})', f)
-        if not match:
-             match = re.search(r'([a-zA-Z]+)-(\d{4})', f)
-             
-        if match:
-            mes_str = match.group(1).lower()
-            anio = int(match.group(2))
-            mes_num = meses_es.get(mes_str, 0)
-            
-            if mes_num > 0:
-                key = (anio, mes_num)
-                if key not in mapa_fechas:
-                    mapa_fechas[key] = {}
-                mapa_fechas[key][tipo] = path
-
-    # Buscar la fecha más alta que tenga ambos
-    fechas_ordenadas = sorted(mapa_fechas.keys(), reverse=True)
-    
-    for fecha in fechas_ordenadas:
-        if 'servicio' in mapa_fechas[fecha] and 'modalidad' in mapa_fechas[fecha]:
-            print(f" - Localizado set completo para: {fecha[1]}/{fecha[0]}")
-            return mapa_fechas[fecha]['servicio'], mapa_fechas[fecha]['modalidad']
-            
-    print("ERROR: No se encontró un par completo de archivos (1.1.1 y 1.1.2) para ninguna fecha.")
-    return None, None
+OUTPUT_DIR = Path(__file__).resolve().parent / "output"
+INICIO = date(2008, 12, 1)
+INICIO_SERVICIOS = date(2014, 7, 1)
+EMPRESAS = ["CONECEL S.A.", "OTECEL S.A.", "CNT EP"]
+SERVICIOS = ["TELEFONIA", "TELEFONIA E INTERNET", "INTERNET", "DATOS"]
+MODALIDADES = ["PREPAGO", "POSPAGO", "TTUP"]
 
 
-# =========================
-# UTILIDADES COMPARTIDAS
-# =========================
+def _mes_siguiente(d: date) -> date:
+    return date(d.year + d.month // 12, d.month % 12 + 1, 1)
 
-def _normalize_text(x: str) -> str:
-    x = x.strip().lower()
-    x = "".join(c for c in unicodedata.normalize("NFKD", x) if not unicodedata.combining(c))
-    x = re.sub(r"\s+", " ", x)
-    return x
 
-def _parse_month_year(raw) -> date | None:
-    if raw is None:
-        return None
-
-    if hasattr(raw, "year") and hasattr(raw, "month"):
-        try:
-            return date(int(raw.year), int(raw.month), 1)
-        except Exception:
-            pass
-
-    s = _normalize_text(str(raw))
-
-    months = {
-        "ene": 1, "enero": 1, "jan": 1, "january": 1,
-        "feb": 2, "febrero": 2, "february": 2,
-        "mar": 3, "marzo": 3, "march": 3,
-        "abr": 4, "abril": 4, "apr": 4, "april": 4,
-        "may": 5, "mayo": 5,
-        "jun": 6, "junio": 6, "june": 6,
-        "jul": 7, "julio": 7, "july": 7,
-        "ago": 8, "agosto": 8, "aug": 8, "august": 8,
-        "sep": 9, "sept": 9, "septiembre": 9, "september": 9,
-        "oct": 10, "octubre": 10, "october": 10,
-        "nov": 11, "noviembre": 11, "november": 11,
-        "dic": 12, "diciembre": 12, "dec": 12, "december": 12,
-    }
-
-    # "Ene 2009", "October 2025"
-    m = re.match(r"^([a-z]{3,9})(\d{4})$", s)
-    if m and m.group(1) in months:
-        return date(int(m.group(2)), months[m.group(1)], 1)
-        
-    m = re.search(r"([a-z]{3,12})\D+(\d{4})", s)
-    if m and m.group(1) in months:
-        return date(int(m.group(2)), months[m.group(1)], 1)
-
-    m = re.search(r"([a-z]{3,12})\D+(\d{2})$", s)
-    if m and m.group(1) in months:
-        yy = int(m.group(2))
-        year = 2000 + yy if yy <= 79 else 1900 + yy
-        return date(year, months[m.group(1)], 1)
-
-    # "07/2014"
-    m = re.search(r"(\d{1,2})\D+(\d{4})", s)
-    if m:
-        mm = int(m.group(1))
-        yy = int(m.group(2))
-        if 1 <= mm <= 12:
-            return date(yy, mm, 1)
-
-    # "2014-07"
-    m = re.search(r"(\d{4})\D+(\d{1,2})", s)
-    if m:
-        yy = int(m.group(1))
-        mm = int(m.group(2))
-        if 1 <= mm <= 12:
-            return date(yy, mm, 1)
-
+def _leer_etiqueta(raw) -> date | None:
+    """'Ago2026' / 'Ene 2009' -> fecha. ARCOTEL rotula diciembre solo con el año ('2025')."""
+    if hasattr(raw, "year"):
+        return date(raw.year, raw.month, 1)
+    s = str(raw).strip()
+    if re.fullmatch(r"\d{4}", s):
+        return date(int(s), 12, 1)
+    m = re.match(r"([A-Za-z]{3})[a-z]*\W*(\d{4})$", s)
+    if m and m[1].lower() in MESES:
+        return date(int(m[2]), MESES[m[1].lower()], 1)
     return None
 
-def _add_months(d: date, n: int) -> date:
-    y = d.year + (d.month - 1 + n) // 12
-    m = (d.month - 1 + n) % 12 + 1
-    return date(y, m, 1)
 
-def _cell(ws, col_letter: str, row: int):
-    return ws.cell(row=row, column=column_index_from_string(col_letter)).value
+def _num(v) -> float:
+    return float(v) if isinstance(v, (int, float)) else 0.0
 
 
-# =========================
-# LÓGICA DE PROCESAMIENTO
-# =========================
+def leer_hoja(path: Path, hoja: str, fila_enc: int, categorias: list[str]) -> pd.DataFrame:
+    """Lee la tabla de una hoja. Columnas: date, (empresa, categoría)..., (empresa, TOTAL_EMPRESA),
+    más TOTAL_MERCADO y las dos columnas que siguen (población y densidad en el archivo 1.1.1)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ws = load_workbook(path, data_only=True)[hoja]
 
-def process_servicios(input_path):
-    print(f"\n--- Procesando Servicios ---")
-    print(f"Archivo: {os.path.basename(input_path)}")
-    
-    if not os.path.exists(input_path):
-        print(f"ERROR: No se encontró {input_path}")
-        return
+    # Si ARCOTEL mueve columnas, es preferible fallar a publicar cifras cruzadas.
+    enc = [str(c.value or "").strip() for c in ws[fila_enc][:17]]
+    n = len(categorias)
+    for i, empresa in enumerate(EMPRESAS):
+        ini = 1 + i * (n + 1)
+        esperado = categorias + [empresa.split()[0]]
+        if enc[ini:ini + n + 1] != esperado:
+            raise ValueError(f"{path.name}: encabezados inesperados {enc[ini:ini + n + 1]}, se esperaba {esperado}")
 
-    wb = load_workbook(input_path, data_only=True)
-    if FILE_1_SHEET not in wb.sheetnames:
-        print(f"ERROR: Hoja '{FILE_1_SHEET}' no encontrada.")
-        return
-    ws = wb[FILE_1_SHEET]
+    filas, esperada = [], INICIO
+    for r in ws.iter_rows(min_row=fila_enc + 1, max_col=19, values_only=True):
+        if r[0] is None or str(r[0]).strip().lower().startswith("nota"):
+            break
+        fecha = _leer_etiqueta(r[0])
+        if fecha != esperada:
+            raise ValueError(f"{path.name}: etiqueta '{r[0]}' donde se esperaba {esperada:%Y-%m}")
+        if not _num(r[16]):
+            raise ValueError(f"{path.name}: {esperada:%Y-%m} no tiene total de mercado")
+        fila = {"date": fecha, "TOTAL_MERCADO": _num(r[16]), "extra1": _num(r[17]), "extra2": _num(r[18])}
+        for i, empresa in enumerate(EMPRESAS):
+            ini = 1 + i * (n + 1)
+            for j, cat in enumerate(categorias + ["TOTAL_EMPRESA"]):
+                fila[(empresa, cat)] = _num(r[ini + j])
+        filas.append(fila)
+        esperada = _mes_siguiente(esperada)
+    return pd.DataFrame(filas)
 
-    # Detectar Nombres de Servicios (Headers)
-    services = []
-    # Usamos el bloque de CONECEL (B-E) para nombres canónicos
-    for c in FILE_1_BLOCKS[0][1]:
-        v = _cell(ws, c, FILE_1_HEADER_ROW)
-        services.append(str(v).strip() if v is not None else c)
-    
-    # Fecha Inicio
-    raw_start = _cell(ws, FILE_1_DATE_COL, FILE_1_START_ROW)
-    parsed_start = _parse_month_year(raw_start)
-    start_date = parsed_start if parsed_start is not None else FILE_1_FALLBACK_DATE
 
-    records = []
-    r = FILE_1_START_ROW
-    month_idx = 0
-    empty_streak = 0
+def a_formato_largo(df: pd.DataFrame, categorias: list[str], fuente: str, check: str) -> pd.DataFrame:
+    out = []
+    for f in df.to_dict("records"):
+        def add(empresa, cat, valor):
+            out.append({"date": f["date"], "company": empresa, "category": cat, "value": valor, "source": fuente})
+        for e in EMPRESAS:
+            for c in categorias:
+                add(e, c, f[(e, c)])
+            add(e, "TOTAL_EMPRESA", f[(e, "TOTAL_EMPRESA")])
+            add(e, check, sum(f[(e, c)] for c in categorias))
+        add("TOTAL_MERCADO", "TOTAL_MERCADO", f["TOTAL_MERCADO"])
+        add("TOTAL_MERCADO", "CHECK_SUM_TOTALES_EMPRESA", sum(f[(e, "TOTAL_EMPRESA")] for e in EMPRESAS))
+    return pd.DataFrame(out)
 
-    while empty_streak < 3 and r < FILE_1_START_ROW + 3000:
-        raw_date = _cell(ws, FILE_1_DATE_COL, r)
-        total_mercado = _cell(ws, FILE_1_TOTAL_COL, r)
 
-        if raw_date is None and total_mercado is None:
-            empty_streak += 1
-            r += 1
-            continue
-        empty_streak = 0
+def validar(df: pd.DataFrame, categorias: list[str]) -> pd.DataFrame:
+    out = []
+    for f in df.to_dict("records"):
+        for e in EMPRESAS:
+            out.append((f["date"], e, f[(e, "TOTAL_EMPRESA")], sum(f[(e, c)] for c in categorias)))
+        out.append((f["date"], "TOTAL_MERCADO", f["TOTAL_MERCADO"], sum(f[(e, "TOTAL_EMPRESA")] for e in EMPRESAS)))
+    v = pd.DataFrame(out, columns=["date", "company", "declarado", "suma"])
+    v["diferencia"] = (v["declarado"] - v["suma"]).round(2)
+    return v
 
-        current_date = _add_months(start_date, month_idx)
-        
-        # Procesar bloques empresas
-        sum_total_empresas = 0.0
-        for company_name, service_cols, total_col in FILE_1_BLOCKS:
-            company_sum = 0.0
-            for svc_name, col_letter in zip(services, service_cols):
-                val = _cell(ws, col_letter, r)
-                vnum = 0.0
-                if val is not None:
-                    try: vnum = float(val)
-                    except: pass
-                
-                company_sum += vnum
-                records.append({
-                    "date": current_date,
-                    "company": company_name,
-                    "category": svc_name,
-                    "value": vnum,
-                    "source": "servicios"
-                })
-            
-            # Total empresa declarado
-            tot_val = _cell(ws, total_col, r)
-            tot_decl = 0.0
-            if tot_val is not None:
-                try: tot_decl = float(tot_val)
-                except: pass
-            sum_total_empresas += tot_decl
 
-            records.append({"date": current_date, "company": company_name, "category": "TOTAL_EMPRESA", "value": tot_decl, "source": "servicios"})
-            records.append({"date": current_date, "company": company_name, "category": "CHECK_SUM_SERVICIOS", "value": company_sum, "source": "servicios"})
+def main() -> None:
+    pares = pares_completos({p.name: p for p in DOWNLOAD_DIR.glob("*.xlsx")})
+    if not pares:
+        raise FileNotFoundError(f"No hay un par completo de archivos en {DOWNLOAD_DIR}")
+    corte = max(pares)
+    print(f"Procesando corte {corte[0]}-{corte[1]:02d}")
 
-        # Total Mercado
-        merc_val = 0.0
-        if total_mercado is not None:
-            try: merc_val = float(total_mercado)
-            except: pass
-        
-        records.append({"date": current_date, "company": "TOTAL_MERCADO", "category": "TOTAL_MERCADO", "value": merc_val, "source": "servicios"})
-        records.append({"date": current_date, "company": "TOTAL_MERCADO", "category": "CHECK_SUM_TOTALES_EMPRESA", "value": sum_total_empresas, "source": "servicios"})
+    serv = leer_hoja(pares[corte]["servicio"], "Líneas por servicio", 11, SERVICIOS)
+    mod = leer_hoja(pares[corte]["modalidad"], "Lineas por modalidad", 12, MODALIDADES)
+    for nombre, df in (("servicio", serv), ("modalidad", mod)):
+        ultima = df["date"].iloc[-1]
+        if (ultima.year, ultima.month) != corte:
+            raise ValueError(f"El archivo de {nombre} termina en {ultima:%Y-%m}, no en el mes de su nombre")
 
-        r += 1
-        month_idx += 1
+    OUTPUT_DIR.mkdir(exist_ok=True)
 
-    df = pd.DataFrame(records)
-    out_path = os.path.join(OUTPUT_DIR, "lineas_por_servicio_long.csv")
-    df.to_csv(out_path, index=False, encoding="utf-8-sig")
-    print(f"Generado: {out_path} ({len(df)} registros)")
+    def guardar(df, nombre):
+        df.to_csv(OUTPUT_DIR / nombre, index=False, encoding="utf-8-sig", lineterminator="\n")
+        print(f"  {nombre}: {len(df)} filas")
 
-def process_modalidad(input_path):
-    print(f"\n--- Procesando Modalidad ---")
-    print(f"Archivo: {os.path.basename(input_path)}")
-    
-    if not os.path.exists(input_path):
-        print(f"ERROR: No se encontró {input_path}")
-        return
+    serv_4 = serv[serv["date"] >= INICIO_SERVICIOS]
+    guardar(a_formato_largo(serv_4, SERVICIOS, "servicios", "CHECK_SUM_SERVICIOS"), "lineas_por_servicio_long.csv")
+    largo = a_formato_largo(mod, MODALIDADES, "modalidad", "CHECK_SUM_MODALIDADES")
+    guardar(largo, "lineas_por_modalidad_long.csv")
+    guardar(largo[~largo["category"].str.startswith("CHECK_")], "lineas_por_modalidad_fact.csv")
+    guardar(pd.DataFrame({"date": serv["date"], "lineas": serv["TOTAL_MERCADO"], "poblacion": serv["extra1"],
+                          "densidad": serv["extra2"]}), "densidad.csv")
 
-    wb = load_workbook(input_path, data_only=True)
-    if FILE_2_SHEET not in wb.sheetnames:
-        print(f"ERROR: Hoja '{FILE_2_SHEET}' no encontrada.")
-        return
-    ws = wb[FILE_2_SHEET]
+    for df, cats, nombre in ((serv, SERVICIOS, "validaciones.csv"), (mod, MODALIDADES, "validaciones_modalidad.csv")):
+        v = validar(df, cats)
+        guardar(v, nombre)
+        malas = v[v["diferencia"].abs() > 1]
+        if len(malas):
+            print(f"  AVISO: sumas que no cuadran en {nombre}:\n{malas.to_string(index=False)}")
+    cruce = (serv["TOTAL_MERCADO"] - mod["TOTAL_MERCADO"]).abs()
+    for d, x in zip(serv["date"][cruce > 1], cruce[cruce > 1]):
+        print(f"  AVISO: {d:%Y-%m}, el total difiere en {x:.0f} líneas entre 1.1.1 y 1.1.2")
 
-    # Headers de Modalidades
-    modalities = []
-    for c in FILE_2_BLOCKS[0][1]:
-        v = _cell(ws, c, FILE_2_HEADER_ROW)
-        modalities.append(str(v).strip() if v is not None else c)
+    def lista(s, desde=None):
+        return [None if desde and d < desde else round(v) for d, v in zip(serv["date"], s)]
 
-    # Fecha Inicio
-    raw_start = _cell(ws, FILE_2_DATE_COL, FILE_2_START_ROW)
-    parsed_start = _parse_month_year(raw_start)
-    start_date = parsed_start if parsed_start is not None else FILE_2_FALLBACK_DATE
+    datos = {
+        "meses": [f"{d:%Y-%m}" for d in serv["date"]],
+        "poblacion": lista(serv["extra1"]),
+        "total": lista(serv["TOTAL_MERCADO"]),
+        "operadores": {
+            e.split()[0]: {
+                "total": lista(serv[(e, "TOTAL_EMPRESA")]),
+                "modalidad": {c: lista(mod[(e, c)]) for c in MODALIDADES},
+                "servicio": {c: lista(serv[(e, c)], INICIO_SERVICIOS) for c in SERVICIOS},
+            } for e in EMPRESAS
+        },
+    }
+    (OUTPUT_DIR / "telefonia.json").write_text(json.dumps(datos, separators=(",", ":")), encoding="utf-8")
+    excel_export.exportar(datos, OUTPUT_DIR / "telefonia_ecuador.xlsx")
+    print("ETL terminado.")
 
-    records = []
-    r = FILE_2_START_ROW
-    month_idx = 0
-    empty_streak = 0
-
-    while empty_streak < 3 and r < FILE_2_START_ROW + 3000:
-        raw_date = _cell(ws, FILE_2_DATE_COL, r)
-        total_mercado = _cell(ws, FILE_2_TOTAL_COL, r)
-
-        if raw_date is None and total_mercado is None:
-            empty_streak += 1
-            r += 1
-            continue
-        empty_streak = 0
-
-        current_date = _add_months(start_date, month_idx)
-        
-        sum_total_empresas = 0.0
-        for company_name, mod_cols, total_col in FILE_2_BLOCKS:
-            company_sum = 0.0
-            for mod_name, col_letter in zip(modalities, mod_cols):
-                val = _cell(ws, col_letter, r)
-                vnum = 0.0
-                if val is not None:
-                    try: vnum = float(val)
-                    except: pass
-                
-                company_sum += vnum
-                records.append({
-                    "date": current_date,
-                    "company": company_name,
-                    "category": mod_name,
-                    "value": vnum,
-                    "source": "modalidad"
-                })
-            
-            tot_val = _cell(ws, total_col, r)
-            tot_decl = 0.0
-            if tot_val is not None:
-                try: tot_decl = float(tot_val)
-                except: pass
-            sum_total_empresas += tot_decl
-
-            records.append({"date": current_date, "company": company_name, "category": "TOTAL_EMPRESA", "value": tot_decl, "source": "modalidad"})
-            records.append({"date": current_date, "company": "CHECK_SUM_MODALIDADES", "value": company_sum, "source": "modalidad"})
-
-        merc_val = 0.0
-        if total_mercado is not None:
-            try: merc_val = float(total_mercado)
-            except: pass
-            
-        records.append({"date": current_date, "company": "TOTAL_MERCADO", "category": "TOTAL_MERCADO", "value": merc_val, "source": "modalidad"})
-        records.append({"date": current_date, "company": "TOTAL_MERCADO", "category": "CHECK_SUM_TOTALES_EMPRESA", "value": sum_total_empresas, "source": "modalidad"})
-
-        r += 1
-        month_idx += 1
-
-    df_long = pd.DataFrame(records)
-    # Generar versión "Fact" limpia para dashboard (sin checks)
-    df_fact = df_long[~df_long["category"].str.startswith("CHECK_")].copy()
-    
-    out_path_long = os.path.join(OUTPUT_DIR, "lineas_por_modalidad_long.csv")
-    out_path_fact = os.path.join(OUTPUT_DIR, "lineas_por_modalidad_fact.csv")
-    
-    df_long.to_csv(out_path_long, index=False, encoding="utf-8-sig")
-    df_fact.to_csv(out_path_fact, index=False, encoding="utf-8-sig")
-    
-    print(f"Generado: {out_path_long} ({len(df_long)} registros)")
-    print(f"Generado: {out_path_fact} (Optimizado Dashboard)")
-
-def main():
-    if not os.path.exists(OUTPUT_DIR):
-        os.makedirs(OUTPUT_DIR)
-        
-    print("Iniciando procesamiento ETL Auto-Detect...")
-    
-    f1, f2 = detect_latest_files()
-    
-    if f1 and f2:
-        process_servicios(f1)
-        process_modalidad(f2)
-        print("\nPROCESO FINALIZADO EXITOSAMENTE.")
-    else:
-        print("\nABORTADO: No se pudieron determinar los archivos a procesar.")
 
 if __name__ == "__main__":
     main()

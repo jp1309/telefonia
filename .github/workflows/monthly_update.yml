@@ -2,37 +2,36 @@ name: Actualizacion Mensual Datos Telefonia
 
 on:
   schedule:
-    # Ejecutar a las 12:00 UTC el día 20 de cada mes
-    - cron: '0 12 20 * *'
-  workflow_dispatch: # Permite ejecutarlo manualmente desde GitHub para probar
+    # 12:17 UTC los días 20 y 27: el segundo intento cubre publicaciones tardías de ARCOTEL
+    - cron: '17 12 20,27 * *'
+  workflow_dispatch:
 
 jobs:
   update-data:
     runs-on: ubuntu-latest
     permissions:
-      contents: write # Permiso necesario para hacer commit y push
-
+      contents: write
     steps:
-      - name: Checkout del repositorio
-        uses: actions/checkout@v3
+      - uses: actions/checkout@v5
 
-      - name: Configurar Python
-        uses: actions/setup-python@v4
+      - uses: actions/setup-python@v6
         with:
-          python-version: '3.9'
+          python-version: '3.13'
+          cache: pip
 
-      - name: Instalar dependencias
-        run: |
-          python -m pip install --upgrade pip
-          pip install pandas openpyxl requests beautifulsoup4
+      - run: pip install -r requirements.txt
 
-      - name: Ejecutar Pipeline de Actualización
+      - name: Descarga y ETL
         run: python update_pipeline.py
 
-      - name: Commit y Push de cambios
+      - name: Publicar cambios
         run: |
-          git config --global user.name 'GitHub Actions Bot'
-          git config --global user.email 'actions@github.com'
-          git add datos_descargados/*.xlsx output/*.csv
-          # Solo hacer commit si hay cambios
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Auto-update: Datos telefonia mensual" && git push)
+          git config user.name 'GitHub Actions Bot'
+          git config user.email 'actions@github.com'
+          git add datos_descargados output
+          if git diff --staged --quiet; then
+            echo "Sin datos nuevos"
+          else
+            git commit -m "Auto-update: Datos telefonia mensual"
+            git push
+          fi
