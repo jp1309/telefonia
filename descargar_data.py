@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Descarga de ARCOTEL el par más reciente de Excel (1.1.1 servicio y 1.1.2 modalidad)."""
+"""Descarga de ARCOTEL el juego más reciente de Excel: 1.1.1 servicio, 1.1.2 modalidad y 1.1.3 tecnología."""
 from __future__ import annotations
 
 import io
@@ -14,6 +14,7 @@ from bs4 import BeautifulSoup
 
 BASE_URL = "https://www.arcotel.gob.ec/lineas-activas/"
 DOWNLOAD_DIR = Path(__file__).resolve().parent / "datos_descargados"
+TIPOS = {"1.1.1": "servicio", "1.1.2": "modalidad", "1.1.3": "tecnologia"}
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                   "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
@@ -32,21 +33,17 @@ def fecha_desde_nombre(nombre: str) -> tuple[int, int] | None:
 
 
 def tipo_archivo(nombre: str) -> str | None:
-    if nombre.startswith("1.1.1"):
-        return "servicio"
-    if nombre.startswith("1.1.2"):
-        return "modalidad"
-    return None
+    return TIPOS.get(nombre[:5])
 
 
-def pares_completos(nombres: dict[str, str]) -> dict[tuple[int, int], dict[str, str]]:
-    """{nombre: ubicación} -> {(año, mes): {'servicio': ubicación, 'modalidad': ubicación}}."""
-    pares: dict[tuple[int, int], dict[str, str]] = {}
+def juegos_completos(nombres: dict[str, str]) -> dict[tuple[int, int], dict[str, str]]:
+    """{nombre: ubicación} -> {(año, mes): {tipo: ubicación}}, solo meses con los tres archivos."""
+    juegos: dict[tuple[int, int], dict[str, str]] = {}
     for nombre, ubicacion in nombres.items():
         tipo, fecha = tipo_archivo(nombre), fecha_desde_nombre(nombre)
         if tipo and fecha:
-            pares.setdefault(fecha, {})[tipo] = ubicacion
-    return {f: p for f, p in pares.items() if len(p) == 2}
+            juegos.setdefault(fecha, {})[tipo] = ubicacion
+    return {f: j for f, j in juegos.items() if len(j) == len(TIPOS)}
 
 
 def _get(url: str, intentos: int = 4) -> bytes:
@@ -73,14 +70,14 @@ def descargar_archivos_recientes() -> tuple[int, int]:
         if nombre.lower().endswith(".xlsx"):
             enlaces[nombre] = url
 
-    pares = pares_completos(enlaces)
-    if not pares:
-        raise RuntimeError("ARCOTEL no muestra ningún mes con ambos archivos (1.1.1 y 1.1.2).")
-    fecha = max(pares)
-    print(f"Mes más reciente con el par completo: {fecha[0]}-{fecha[1]:02d}")
+    juegos = juegos_completos(enlaces)
+    if not juegos:
+        raise RuntimeError("ARCOTEL no muestra ningún mes con los tres archivos (1.1.1, 1.1.2 y 1.1.3).")
+    fecha = max(juegos)
+    print(f"Mes más reciente con los tres archivos: {fecha[0]}-{fecha[1]:02d}")
 
     DOWNLOAD_DIR.mkdir(exist_ok=True)
-    for url in pares[fecha].values():
+    for url in juegos[fecha].values():
         contenido = _get(url)
         # Un .xlsx es un zip: así se detectan descargas truncadas antes de guardar.
         with zipfile.ZipFile(io.BytesIO(contenido)) as z:

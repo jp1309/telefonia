@@ -5,6 +5,8 @@ const OPS = ['CONECEL', 'OTECEL', 'CNT'];
 const MODS = [['PREPAGO', 'Prepago'], ['POSPAGO', 'Pospago'], ['TTUP', 'TTUP']];
 const SERVS = [['TELEFONIA', 'Telefonía', '--TELEFONIA'], ['TELEFONIA E INTERNET', 'Telefonía e internet', '--TELINT'],
   ['INTERNET', 'Internet', '--INTERNET'], ['DATOS', 'Datos', '--DATOS']];
+// UMTS y HSPA+ van juntas porque CONECEL dejó de separarlas en 2024
+const TECS = [['CDMA y GSM', '--T2', ['CDMA', 'GSM']], ['UMTS y HSPA+', '--T3', ['UMTS', 'HSPA+']], ['LTE (4G)', '--T4', ['LTE']], ['5G', '--T5', ['5G']]];
 const MES_C = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
 const MES_L = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 
@@ -187,6 +189,8 @@ function cabecera(D, dens, ihh) {
   const pre = suma(...OPS.map(o => D.operadores[o].modalidad.PREPAGO));
   const modT = suma(...OPS.flatMap(o => MODS.map(([m]) => D.operadores[o].modalidad[m])));
   const ppre = cociente(pre, modT);
+  const lte = cociente(suma(...OPS.map(o => D.operadores[o].tecnologia.LTE)), T);
+  const g5 = suma(...OPS.map(o => D.operadores[o].tecnologia['5G'])), ini5 = g5.findIndex(v => v > 0);
 
   // El texto se redacta a partir de los datos: sigue siendo correcto tras cada actualización
   const aporte = OPS.map(o => [o, D.operadores[o].total[n] - D.operadores[o].total[n - 12]]);
@@ -202,13 +206,39 @@ function cabecera(D, dens, ihh) {
   };
   const kpis = [
     ['Líneas activas', n1(T[n] / 1e6) + ' M', signo(desde(T), pct) + ' en un año', T],
-    ['Líneas por 100 habitantes', n1(dens[n]), signo(dens[n] - dens[n - 12], n1) + ' en un año', dens],
+    ['Líneas por 100 hab.', n1(dens[n]), signo(dens[n] - dens[n - 12], n1) + ' en un año', dens],
     ['Líneas prepago', pct(ppre[n]), signo(ppre[n] - ppre[n - 12], n1) + ' puntos en un año', ppre],
+    ['Líneas 4G (LTE)', pct(lte[n]), signo(lte[n] - lte[n - 12], n1) + ' puntos en un año', lte],
+    ['Líneas 5G', n1(g5[n] / 1e6) + ' M', g5[n - 12] ? signo(desde(g5), pct) + ' en un año' : 'desde ' + mesC(D.meses[ini5]), g5],
     ['Concentración (IHH)', n0(ihh[n]), signo(ihh[n] - ihh[n - 12], n0) + ' en un año', ihh],
   ];
   $('kpis').innerHTML = kpis.map(([t, v, c, s]) => `<div><dt>${t}</dt><dd class="v">${v}</dd><dd class="c">${c}</dd>${chispa(s)}</div>`).join('');
   $('kpis').insertAdjacentHTML('afterend', '<p class="aclara">Las líneas pequeñas muestran los últimos cinco años.</p>');
   $('corte').textContent = `Corte: ${mesL(ult)}.`;
+}
+
+function resumen(D) {
+  const n = D.meses.length - 1, T = D.total;
+  const una = (o, m, k) => D.operadores[o][m][k][n];
+  const filas = OPS.map(o => [o, [o]]).concat([['Total', OPS]]).map(([nom, ops]) => {
+    const t = i => ops.reduce((s, o) => s + D.operadores[o].total[i], 0);
+    const p = (m, ks) => pct(ops.reduce((s, o) => s + ks.reduce((a, k) => a + una(o, m, k), 0), 0) / t(n) * 100);
+    return `<tr><th scope="row">${ops.length === 1 ? `<i style="background:var(--${nom})"></i>` : ''}${nom}</th>` + [n0(t(n)), pct(t(n) / T[n] * 100),
+      signo((t(n) / t(n - 1) - 1) * 100, pct), signo((t(n) / t(n - 12) - 1) * 100, pct), p('modalidad', ['PREPAGO']), p('modalidad', ['POSPAGO']),
+      p('tecnologia', ['LTE']), p('tecnologia', ['5G'])].map(v => `<td>${v}</td>`).join('') + '</tr>';
+  });
+  $('res-titulo').textContent = `Resumen por operador, ${mesL(D.meses[n])}`;
+  $('resumen').innerHTML = `<table><thead><tr>${['Operador', 'Líneas', 'Participación', 'Variación mensual', 'Variación anual', 'Prepago', 'Pospago', '4G (LTE)', '5G']
+    .map(h => `<th scope="col">${h}</th>`).join('')}</tr></thead><tbody>${filas.join('')}</tbody></table>`;
+}
+
+function notas(D) {
+  for (const [k, t] of [['servicio', 'Archivo 1.1.1, servicio y densidad'], ['modalidad', 'Archivo 1.1.2, modalidad'], ['tecnologia', 'Archivo 1.1.3, tecnología']]) {
+    const h = document.createElement('h3'), ol = document.createElement('ol');
+    h.textContent = t;
+    ol.append(...D.notas[k].map(x => Object.assign(document.createElement('li'), { textContent: x })));
+    $('notas').append(h, ol);
+  }
 }
 
 function explorador(D) {
@@ -227,6 +257,7 @@ function explorador(D) {
       operador: () => OPS.map(o => ({ n: o, c: '--' + o, v: D.operadores[o].total })),
       modalidad: () => MODS.map(([k, n]) => ({ n, c: '--' + k, v: agrega(o => o.modalidad[k]) })),
       servicio: () => SERVS.map(([k, n, c]) => ({ n, c, v: agrega(o => o.servicio[k]) })),
+      tecnologia: () => TECS.map(([n, c, ks]) => ({ n, c, v: agrega(o => suma(...ks.map(k => o.tecnologia[k]))) })),
       total: () => [{ n: op.value || 'Total', c: op.value ? '--' + op.value : '--OTECEL', v: agrega(o => o.total) }],
     }[d]();
 
@@ -241,7 +272,7 @@ function explorador(D) {
     series = series.map(s => ({ ...s, v: s.v.slice(ini) }));
 
     const que = { nivel: 'Líneas activas', part: 'Participación en las líneas activas', anual: 'Variación anual de las líneas activas' }[m];
-    const por = { operador: ' por operador', modalidad: ' por modalidad', servicio: ' por tipo de servicio', total: '' }[d];
+    const por = { operador: ' por operador', modalidad: ' por modalidad', servicio: ' por tipo de servicio', tecnologia: ' por tecnología', total: '' }[d];
     const quien = d !== 'operador' && op.value ? `, ${op.value}` : '';
     const titulo = `${que}${por}${quien}, ${meses[0].slice(0, 4)}-${meses.at(-1).slice(0, 4)}`;
     $('exp-titulo').textContent = titulo;
@@ -267,7 +298,9 @@ function inicia(D) {
   const dens = cociente(D.total, D.poblacion);
   const ihh = D.total.map((t, i) => OPS.reduce((s, o) => s + (D.operadores[o].total[i] / t * 100) ** 2, 0));
   cabecera(D, dens, ihh);
+  resumen(D);
   explorador(D);
+  notas(D);
 
   grafico($('g-neto'), {
     meses: D.meses.slice(-24), tipo: 'barras', alto: 300, leyenda: true, titulo: 'Cambio mensual de líneas por operador',
@@ -286,6 +319,26 @@ function inicia(D) {
     return { op, series: SERVS.map(([k, nom, c]) => ({ n: nom, c, v: cociente(s[k], t).slice(ini) })) };
   }), { alto: 230, tipo: 'area', dominio: [0, 100], fmt: pct, fmtEje: v => n0(v) + '%' });
 
+  paneles($('g-tec'), D.meses, OPS.map(op => {
+    const s = D.operadores[op].tecnologia, t = suma(...Object.values(s));
+    return { op, series: TECS.map(([n, c, ks]) => ({ n, c, v: cociente(suma(...ks.map(k => s[k])), t) })) };
+  }), { alto: 230, tipo: 'area', dominio: [0, 100], fmt: pct, fmtEje: v => n0(v) + '%' });
+
+  const ini5 = D.meses.findIndex((_, i) => OPS.some(o => D.operadores[o].tecnologia['5G'][i] > 0));
+  grafico($('g-5g'), {
+    meses: D.meses.slice(ini5), tipo: 'barras', alto: 300, leyenda: true, titulo: 'Líneas 5G por operador',
+    series: OPS.map(o => ({ n: o, c: '--' + o, v: D.operadores[o].tecnologia['5G'].slice(ini5).map(v => v / 1e3) })), fmt: n1, fmtEje: n0,
+  });
+
+  grafico($('g-pob'), {
+    meses: D.meses, alto: 280, titulo: 'Líneas activas y población', fmt: nf(2), fmtEje: n0, leyenda: true,
+    series: [{ n: 'Líneas', c: '--OTECEL', v: D.total.map(v => v / 1e6) }, { n: 'Población', c: '--TTUP', v: D.poblacion.map(v => v / 1e6) }],
+    etiquetas: s => n1(s.v.at(-1)),
+  });
+  grafico($('g-ttup'), {
+    meses: D.meses, alto: 280, titulo: 'Terminales de uso público', fmt: n1, fmtEje: n0,
+    series: [{ n: 'TTUP', c: '--OTECEL', v: suma(...OPS.map(o => D.operadores[o].modalidad.TTUP)).map(v => v / 1e3) }], etiquetas: s => n1(s.v.at(-1)),
+  });
   grafico($('g-dens'), {
     meses: D.meses, alto: 280, titulo: 'Líneas activas por cada 100 habitantes', fmt: n1, fmtEje: n0,
     series: [{ n: 'Densidad', c: '--OTECEL', v: dens }], ref: { v: 100, n: 'Referencia: 100, una línea por habitante' },

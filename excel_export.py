@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Genera telefonia_ecuador.xlsx: la hoja Datos tiene los insumos y todo lo demás son fórmulas.
+"""Genera telefonia_ecuador.xlsx: las hojas Datos, Servicios y Tecnología tienen los insumos;
+Indicadores y Resumen son fórmulas.
 Cada fórmula se escribe con su resultado para que también se vea en visores que no recalculan."""
 from __future__ import annotations
 
@@ -27,8 +28,8 @@ def exportar(d: dict, ruta: Path) -> None:
     ent, pct, dec = f(num_format="#,##0"), f(num_format="0.0%"), f(num_format="#,##0.0")
     txt = f()
 
-    res, ind, dat = (wb.add_worksheet(x) for x in ("Resumen", "Indicadores", "Datos"))
-    for ws in (res, ind, dat):
+    res, ind, dat, ser, tec = (wb.add_worksheet(x) for x in ("Resumen", "Indicadores", "Datos", "Servicios", "Tecnologia"))
+    for ws in (res, ind, dat, ser, tec):
         ws.hide_gridlines(2)
 
     # Datos -------------------------------------------------------------
@@ -45,15 +46,33 @@ def exportar(d: dict, ruta: Path) -> None:
     dat.set_column(1, len(cols), 13)
     dat.freeze_panes(F0, 1)
 
+    # Servicios y tecnología ---------------------------------------------
+    for ws, clave, titulo, fuente in (
+            (ser, "servicio", "Líneas por tipo de servicio", "ARCOTEL, archivo 1.1.1. Desglose en cuatro servicios desde julio de 2014."),
+            (tec, "tecnologia", "Líneas por tecnología", "ARCOTEL, archivo 1.1.3. CONECEL no separa HSPA+ de UMTS desde 2024.")):
+        ws.write(0, 0, titulo, tit)
+        ws.write(1, 0, "Fuente: " + fuente, sub)
+        ws.write(F0 - 1, 0, "Mes", enc_i)
+        ws.write_column(F0, 0, fechas, mes)
+        j = 1
+        for o in OPS:
+            for cat, vals in d["operadores"][o][clave].items():
+                ws.write(F0 - 1, j, f"{o} {cat}", enc)
+                ws.write_column(F0, j, vals, dato)
+                j += 1
+        ws.set_column(0, 0, 11)
+        ws.set_column(1, j - 1, 13)
+        ws.freeze_panes(F0, 1)
+
     # Indicadores -------------------------------------------------------
     tot = {o: d["operadores"][o]["total"] for o in OPS}
     pre = [sum(d["operadores"][o]["modalidad"]["PREPAGO"][i] for o in OPS) for i in range(n)]
     modt = [sum(d["operadores"][o]["modalidad"][c][i] for o in OPS for c in ("PREPAGO", "POSPAGO", "TTUP")) for i in range(n)]
     T = [sum(tot[o][i] for o in OPS) for i in range(n)]
     ind.write(0, 0, "Indicadores mensuales del mercado móvil", tit)
-    ind.write(1, 0, "Todas las columnas son fórmulas sobre la hoja Datos. IHH: suma de participaciones al cuadrado, escala 0 a 10.000.", sub)
+    ind.write(1, 0, "Todas las columnas son fórmulas sobre las hojas de insumos. IHH: suma de participaciones al cuadrado, escala 0 a 10.000.", sub)
     for j, h in enumerate(["Mes", "Total de líneas", "Var. mensual", "Var. anual", "Líneas por 100 hab.", "Part. CONECEL",
-                           "Part. OTECEL", "Part. CNT", "IHH", "% prepago"]):
+                           "Part. OTECEL", "Part. CNT", "IHH", "% prepago", "% LTE (4G)", "% 5G"]):
         ind.write(F0 - 1, j, h, enc if j else enc_i)
     for i in range(n):
         r, x = F0 + i, F0 + i + 1
@@ -70,7 +89,11 @@ def exportar(d: dict, ruta: Path) -> None:
         w(8, f"=SUMSQ(F{x}:H{x})*10000", ent, sum((tot[o][i] / T[i]) ** 2 for o in OPS) * 1e4)
         w(9, f"=(Datos!C{x}+Datos!G{x}+Datos!K{x})/(SUM(Datos!C{x}:E{x})+SUM(Datos!G{x}:I{x})+SUM(Datos!K{x}:M{x}))",
           pct, pre[i] / modt[i])
-    ind.set_column(0, 9, 13)
+        for c, t, cols_t in ((10, "LTE", "FLR"), (11, "5G", "GMS")):
+            w(c, "=(" + "+".join(f"Tecnologia!{k}{x}" for k in cols_t) + f")/SUM(Tecnologia!B{x}:S{x})", pct,
+              sum(d["operadores"][o]["tecnologia"][t][i] for o in OPS)
+              / sum(v[i] for o in OPS for v in d["operadores"][o]["tecnologia"].values()))
+    ind.set_column(0, 11, 13)
     ind.freeze_panes(F0, 1)
 
     # Resumen -----------------------------------------------------------
@@ -120,4 +143,5 @@ def exportar(d: dict, ruta: Path) -> None:
     grafico("Líneas activas por operador (millones)",
             [(o, "Datos", c, COLORES[o]) for o, c in zip(OPS, (1, 5, 9))], '0,,', "A14")
     grafico("Líneas activas por cada 100 habitantes", [("Densidad", "Indicadores", 4, "#1380A1")], "0", "H14")
+    grafico("Porcentaje de líneas 4G y 5G", [("LTE (4G)", "Indicadores", 10, "#3F8F5F"), ("5G", "Indicadores", 11, "#B0579B")], "0%", "A31")
     wb.close()
